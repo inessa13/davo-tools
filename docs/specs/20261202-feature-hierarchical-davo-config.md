@@ -1,5 +1,5 @@
 ---
-status: locked
+status: implemented
 type: feature
 slug: hierarchical-davo-config
 date: 2026-12-02
@@ -13,7 +13,7 @@ date: 2026-12-02
 
 `davo` loads every `.davo-tools.yaml` from the filesystem root through the
 current directory. Project layers are merged from highest to nearest, after
-which the user configuration is applied with the highest priority. Each
+which the user configuration supplies the lowest-priority defaults. Each
 command uses the nearest project file that explicitly declares its block as
 the command's working root.
 
@@ -37,7 +37,7 @@ The CLI and YAML schema do not change.
 - The return contract remains `(config, user_path, project_path)`, where
   `project_path` is the nearest project file regardless of its sections.
 
-The user configuration remains the highest-priority layer. It contributes
+The user configuration remains the lowest-priority layer. It contributes
 values only and is never a local project root.
 
 ## Command roots and writes

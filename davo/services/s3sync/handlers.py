@@ -111,7 +111,7 @@ def _diff_display_lines(files, all_files, root_key="", verbose=False):
 
 def on_config(namespace):
     if namespace.local:
-        config_path = davo.utils.conf.find_project_config()
+        config_path = davo.utils.conf.find_project_config(section="s3")
         if not config_path:
             raise errors.UserError("Local config not found")
         print("{}:".format(config_path))

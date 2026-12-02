@@ -6,7 +6,7 @@ Per-change specifications. Naming and front matter: [`docs/shared/docs/conventio
 
 | Spec | Status |
 | --- | --- |
-| [`20261202-feature-hierarchical-davo-config.md`](20261202-feature-hierarchical-davo-config.md) | locked |
+| [`20261202-feature-hierarchical-davo-config.md`](20261202-feature-hierarchical-davo-config.md) | implemented |
 | [`20261102-feature-revolut-pdf-csv.md`](20261102-feature-revolut-pdf-csv.md) | implemented |
 | [`20261030-bug-russian-ozon-credit-statements.md`](20261030-bug-russian-ozon-credit-statements.md) | implemented |
 | [`20260915-feature-im-convert-separate-dir.md`](20260915-feature-im-convert-separate-dir.md) | implemented |

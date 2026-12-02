@@ -233,7 +233,7 @@ def memoize(func):
 
 @memoize
 def find_project_root():
-    config = davo.utils.conf.find_project_config(get_cwd())
+    config = davo.utils.conf.find_project_config(get_cwd(), section="s3")
     return str(config.parent) if config else None
 
 

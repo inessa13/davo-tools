@@ -53,12 +53,13 @@ def command_compare_dirs(
             "sync_in and sync_out are mutually exclusive"
         )
 
-    config, _user_path, project_path = davo.utils.conf.load_davo_config()
+    config, _user_path, _project_path = davo.utils.conf.load_davo_config()
     config = config.get("compare", {})
     if not isinstance(config, dict):
         raise davo.errors.UserError("Invalid compare: expected a mapping")
-    if project_path:
-        root = os.path.join(str(project_path.parent), "")
+    compare_path = davo.utils.conf.find_project_config(section="compare")
+    if compare_path:
+        root = os.path.join(str(compare_path.parent), "")
         if verbose:
             print("config root: {}".format(root))
     elif config.get("dest_path") or dest_path:

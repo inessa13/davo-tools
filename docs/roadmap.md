@@ -4,7 +4,6 @@ Single index of **order and priority** for davo-tools. Process: [`docs/shared/do
 
 ## Now
 
-- [Hierarchical `.davo-tools.yaml` configuration](specs/20261202-feature-hierarchical-davo-config.md) — `davo/utils/conf.py`, command-specific roots
 - [Bug: s3sync replace-upload cache not updating](specs/20260512-bug-replace-upload-cache.md) — `davo/services/s3sync/`
 
 ## Next

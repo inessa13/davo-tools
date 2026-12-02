@@ -38,23 +38,40 @@ With an activated venv: `source .venv/bin/activate`, then `make test` or `python
 
 ## Configuration
 
-`davo` reads two optional YAML mappings: `~/Dropbox/etc/davo-tools.yaml` for
-settings shared between devices and the nearest `.davo-tools.yaml` for project
-settings. The project mapping is merged over the user mapping recursively:
-individual mapping values are overridden, while lists and scalar values are
-replaced. Paths beginning with `./` are resolved relative to the file that
-defines them.
+`davo` reads an optional `~/Dropbox/etc/davo-tools.yaml` for settings shared
+between devices, then every `.davo-tools.yaml` from the filesystem root to the
+current directory. Mappings merge recursively from upper to lower levels;
+lists and scalar values are replaced. The user file supplies the
+lowest-priority defaults. Paths beginning with `./` are resolved relative to
+the file that defines them.
+
+For example, a project can define S3 settings in its upper-level
+`.davo-tools.yaml`:
+
+```yaml
+s3:
+  BUCKET: my-bucket
+  IGNORE: [".git"]
+```
+
+A nested directory can add its own `.davo-tools.yaml` without changing the S3
+root:
+
+```yaml
+compare:
+  dest_path: ./backup
+  ignore: [".git"]
+```
+
+Commands use the nearest file that explicitly declares their block as the
+working root. In this example S3 paths remain relative to the upper project,
+while `file compare` uses the nested directory. Other supported blocks can be
+defined at either level:
 
 ```yaml
 fns:
   user_names:
     "ООО «Интернет Решения»": Озон
-s3:
-  BUCKET: my-bucket
-  IGNORE: [".git"]
-compare:
-  dest_path: ./backup
-  ignore: [".git"]
 vpn:
   keepass_db_path: ./pwd.kdbx
   default_account: work
