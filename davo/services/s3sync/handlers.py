@@ -1,3 +1,4 @@
+import dataclasses
 import datetime
 import logging
 import os
@@ -15,6 +16,15 @@ from . import cache, conf, const, key_normalization, tasks, utils, workers
 logger = logging.getLogger(__name__)
 
 _CONFIRM_PERMANENT = {}
+
+
+@dataclasses.dataclass(frozen=True)
+class UpdateSummary:
+    succeeded: int
+    failed: int
+    skipped: int
+    size: int
+    failures: tuple
 
 
 def _diff_display_lines(files, all_files, root_key="", verbose=False):
@@ -437,47 +447,52 @@ def on_update(namespace):
     conf.init()
     if namespace.threads:
         conf.option("THREAD_MAX_COUNT", value=namespace.threads)
+    if conf.get("THREAD_MAX_COUNT") < 1:
+        raise errors.UserError("thread count must be positive")
 
     bucket, files = on_diff(namespace, print_details=False)
     if not files:
         logger.error("no changes")
-        return
+        return UpdateSummary(0, 0, 0, 0, ())
 
     logger.info("processing...")
 
     _t = time.time()
-    processed, size = 0, 0
+    summary = UpdateSummary(0, 0, len(files), 0, ())
 
     try:
-        processed, size = _update(bucket, files, namespace)
+        summary = _update(bucket, files, namespace)
     finally:
         delta = time.time() - _t
         if delta:
-            speed = davo.utils.format.humanize_speed(size / delta)
+            speed = davo.utils.format.humanize_speed(summary.size / delta)
             logger.info("average speed: %s", speed)
 
         logger.info(
-            "%d actions processed, %d skipped",
-            processed,
-            len(files.keys()) - processed,
+            "%d actions succeeded, %d failed, %d skipped",
+            summary.succeeded,
+            summary.failed,
+            summary.skipped,
         )
+
+    if summary.failed:
+        raise SystemExit(1)
+
+    return summary
 
 
 def _update(bucket, files, namespace):
-    processed = 0
-    size = 0
-
     pool = workers.ThreadPool(conf.get("THREAD_MAX_COUNT"))
+    scheduled = 0
 
     for name, data in files.items():
         action = None
         display_name = data.get("display_name", name)
 
         if data["state"] == constants.STATE_EQUAL:
-            processed += 1
             continue
 
-        elif data["state"] == constants.STATE_LOCAL_NEW:
+        if data["state"] == constants.STATE_LOCAL_NEW:
             if namespace.upload:
                 action = tasks.Upload()
             elif namespace.delete_local:
@@ -490,8 +505,7 @@ def _update(bucket, files, namespace):
                 )
                 if act == "n":
                     continue
-                else:
-                    action = act
+                action = act
 
         elif data["state"] == constants.STATE_LOCAL_MISSING:
             if namespace.download:
@@ -559,14 +573,9 @@ def _update(bucket, files, namespace):
         if not isinstance(action, (tasks.Upload, tasks.RenameRemote)):
             task_name = display_name
         pool.add_task(action.init(bucket, task_name, data))
-        processed += 1
+        scheduled += 1
 
-        if isinstance(action, tasks.Download):
-            size += data.get("size") or 0
-        elif isinstance(action, (tasks.Upload, tasks.ReplaceUpload)):
-            size += data.get("local_size") or 0
-
-        if processed >= namespace.limit > 0:
+        if scheduled >= namespace.limit > 0:
             logger.info("list limit reached!")
             break
 
@@ -574,7 +583,17 @@ def _update(bucket, files, namespace):
         pool.start(output)
         pool.join()
 
-    return processed, size
+    succeeded = tuple(result for result in pool.results if result.succeeded)
+    failures = tuple(
+        result for result in pool.results if not result.succeeded
+    )
+    return UpdateSummary(
+        succeeded=len(succeeded),
+        failed=len(failures),
+        skipped=len(files) - len(pool.results),
+        size=sum(result.size for result in succeeded),
+        failures=failures,
+    )
 
 
 def _check(name, data, quiet, confirm):

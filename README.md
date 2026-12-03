@@ -112,6 +112,15 @@ matching single-part MD5 ETag, so multipart-upload ETags are reported as
 unverifiable. Regular `diff` and `update` stop with a repair hint if their
 selected prefix still contains a non-NFC S3 key.
 
+`davo s3 update` continues independent actions if an individual upload,
+download, delete, or rename fails, then reports succeeded, failed, and skipped
+counts. Any failed action makes the command exit with status 1; rerun the
+command to retry after correcting the underlying problem. Downloads are first
+written to a temporary file beside the destination and checked against the S3
+object size before an atomic replacement. An interrupted new download leaves
+no destination file, while a failed `--replace-download` keeps the existing
+file unchanged.
+
 ## FNS receipts
 
 `davo arch fns-extract` converts the JSON export from the FNS service into

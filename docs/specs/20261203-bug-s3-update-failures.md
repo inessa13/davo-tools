@@ -1,5 +1,5 @@
 ---
-status: locked
+status: implemented
 type: bug
 slug: s3-update-failures
 date: 2026-12-03

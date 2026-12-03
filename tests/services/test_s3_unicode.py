@@ -485,10 +485,18 @@ def test_upload_task_receives_nfc_name_from_update(monkeypatch):
 
     class Pool:
         def __init__(self, _count):
-            pass
+            self.results = []
 
         def add_task(self, task):
             queued.append(task)
+            self.results.append(
+                workers.TaskResult(
+                    name=task.name,
+                    action=str(task),
+                    succeeded=True,
+                    size=task.size(),
+                )
+            )
 
         def start(self, _output):
             pass

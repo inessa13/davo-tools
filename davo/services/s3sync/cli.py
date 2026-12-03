@@ -11,6 +11,13 @@ from . import conf, const, handlers, utils
 logger = logging.getLogger(__name__)
 
 
+def _positive_int(value):
+    value = int(value)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return value
+
+
 def _command(command_name, commands):
     if isinstance(commands, dict):
         return commands.get(command_name, command_name)
@@ -163,7 +170,7 @@ def init_parser(parser=None, subparsers=None, commands=()):
             "--threads",
             action="store",
             default=0,
-            type=int,
+            type=_positive_int,
             help="threads count",
         )
         cmd.add_argument(

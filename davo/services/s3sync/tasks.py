@@ -1,5 +1,6 @@
 import datetime
 import os
+import tempfile
 import time
 
 import boto.s3.key
@@ -35,26 +36,31 @@ class _Task:
         self.handler()
 
         size = self.size()
-        if size:
-            self.worker.speed_list.append(size / (time.time() - self._t))
+        delta = time.time() - self._t
+        if size and delta:
+            self.worker.speed_list.append(size / delta)
 
         self.output_finish()
-        self.worker.cb_queue.put((self.name, 100, size))
 
     def size(self):  # pylint: disable=no-self-use
         return 0
 
     def progress(self, uploaded, full):
         len_full = 40
-        progress = round(float(uploaded) / full, 2) * 100
+        if full:
+            progress = round(float(uploaded) / full, 2) * 100
+        else:
+            progress = 100.0
         progress_len = int(progress) * len_full // 100
 
         size = self.size()
-        if size:
+        delta = time.time() - self._t
+        if size and full and delta:
             uploaded = size * float(uploaded) / full
-            speed_value = self.worker.speed(uploaded / (time.time() - self._t))
+            speed_value = self.worker.speed(uploaded / delta)
             speed_human = davo.utils.format.humanize_speed(speed_value)
         else:
+            uploaded = 0
             speed_value = 0
             speed_human = "n\\a"
 
@@ -64,7 +70,8 @@ class _Task:
         else:
             estimate = ""
 
-        self.worker.cb_queue.put((self.name, progress, uploaded))
+        if self.worker.cb_queue:
+            self.worker.cb_queue.put((self.name, progress, uploaded))
 
         line = conf.get("UPLOAD_FORMAT").format(
             progress="=" * progress_len,
@@ -227,11 +234,33 @@ class Download(_Task):
     def handler(self):
         file_path = self.data["local_path"]
         davo.utils.path.ensure(file_path, commit=True)
-        self.data["key"].get_contents_to_filename(
-            file_path,
-            cb=self.progress,
-            num_cb=20,
+        directory = os.path.dirname(file_path) or "."
+        prefix = ".{}.".format(os.path.basename(file_path))
+        descriptor, temp_path = tempfile.mkstemp(
+            dir=directory,
+            prefix=prefix,
+            suffix=".part",
         )
+        os.close(descriptor)
+        try:
+            self.data["key"].get_contents_to_filename(
+                temp_path,
+                cb=self.progress,
+                num_cb=20,
+            )
+            actual_size = os.path.getsize(temp_path)
+            expected_size = self.size()
+            if actual_size != expected_size:
+                raise OSError(
+                    "downloaded size mismatch: expected {}, got {}".format(
+                        expected_size,
+                        actual_size,
+                    )
+                )
+            os.replace(temp_path, file_path)
+        finally:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
 
 
 class DeleteLocal(_Task):
