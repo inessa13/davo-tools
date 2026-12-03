@@ -6,7 +6,7 @@ import boto.s3.key
 
 import davo.utils
 
-from . import cache, conf, utils
+from . import cache, conf, key_normalization, utils
 
 
 class _Task:
@@ -205,15 +205,13 @@ class RenameLocal(_Task):
 
     def handler(self):
         dest_name = os.path.join(
-            conf.get("PROJECT_ROOT"), self.data["key"].name
+            conf.get("PROJECT_ROOT"),
+            key_normalization.canonical_key(self.data["key"].name),
         )
 
         davo.utils.path.ensure(dest_name, commit=True)
 
-        os.rename(
-            os.path.join(conf.get("PROJECT_ROOT"), self.data["local_name"]),
-            dest_name,
-        )
+        os.rename(self.data["local_path"], dest_name)
         self.data["comment"] = ["renamed"]
 
 

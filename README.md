@@ -87,6 +87,31 @@ blocks. Root-level `dest_path` and `ignore` also move into `compare`. Legacy
 files are not read. `davo s3 init BUCKET` creates or updates the current
 project's `.davo-tools.yaml` with `s3.BUCKET`.
 
+## S3 and Unicode filenames
+
+S3 synchronization uses Unicode NFC as the canonical form for object keys and
+newly downloaded local paths. This avoids false create/delete/rename results
+when macOS exposes a filename in decomposed NFD form while Linux or Windows
+uses the equivalent composed NFC form. The exact local path is still used for
+filesystem reads, so an existing NFD filename on macOS remains accessible.
+
+Before ordinary sync, audit an existing bucket prefix for legacy non-NFC keys:
+
+```bash
+davo s3 unicode check [PATH]
+davo s3 unicode fix [PATH]
+```
+
+`PATH` defaults to the current directory and both commands scan recursively
+using live S3 data rather than the local cache. `check` exits non-zero when it
+finds issues. `fix` copies safely verifiable objects to NFC, verifies the copy,
+then deletes the old key; it also removes verified NFC/NFD duplicates. Conflicts
+are left untouched and keep the command's exit status non-zero. Verification
+is intentionally conservative: automatic deletion requires equal size and a
+matching single-part MD5 ETag, so multipart-upload ETags are reported as
+unverifiable. Regular `diff` and `update` stop with a repair hint if their
+selected prefix still contains a non-NFC S3 key.
+
 ## FNS receipts
 
 `davo arch fns-extract` converts the JSON export from the FNS service into

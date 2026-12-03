@@ -12,7 +12,7 @@ import boto.s3.key
 import davo.errors
 from davo import utils
 
-from . import cache, conf
+from . import cache, conf, key_normalization
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +51,7 @@ def file_path_info(path, project_root=None, current_root=None):
 
     # TODO: fix for windows
     path = "/" + os.path.join(*path.split("/"))
-    return path, key
+    return path, key_normalization.canonical_key(key)
 
 
 def file_key(path):
@@ -78,6 +78,7 @@ def iter_remote_path(
     recursive=False,
     cached=False,
     depth=None,
+    include_non_nfc=False,
 ):
     local_path, key = file_path_info(
         path,
@@ -87,19 +88,40 @@ def iter_remote_path(
     if key and os.path.isdir(local_path) and key[-1] != "/":
         key += "/"
 
-    params = {}
-    if depth is not None:
-        params["depth"] = depth
-    if not recursive:
-        params["delimiter"] = "/"
+    prefixes = (key,)
+    if include_non_nfc:
+        prefixes = key_normalization.prefix_variants(key)
+    return _iter_remote_prefixes(
+        bucket,
+        prefixes,
+        recursive=recursive,
+        cached=cached,
+        depth=depth,
+    )
 
-    if key:
-        params["prefix"] = key.replace("\\", "/")
 
-    if cached:
-        return _iter_remote_cache(bucket, **params)
-
-    return _iter_remote(bucket, **params)
+def _iter_remote_prefixes(
+    bucket,
+    prefixes,
+    recursive=False,
+    cached=False,
+    depth=None,
+):
+    seen = set()
+    iterator = _iter_remote_cache if cached else _iter_remote
+    for prefix in prefixes:
+        params = {}
+        if depth is not None:
+            params["depth"] = depth
+        if not recursive:
+            params["delimiter"] = "/"
+        if prefix:
+            params["prefix"] = prefix.replace("\\", "/")
+        for key in iterator(bucket, **params):
+            if key.name in seen:
+                continue
+            seen.add(key.name)
+            yield key
 
 
 @dataclasses.dataclass

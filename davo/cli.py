@@ -364,6 +364,7 @@ def init_parser():
             "update",
             "cache-clean",
             "cache-update",
+            "unicode",
         ),
     )
 

@@ -216,6 +216,31 @@ def init_parser(parser=None, subparsers=None, commands=()):
         cmd = subparsers.add_parser(name, help="update cache")
         cmd.set_defaults(func=handlers.on_cache_update)
 
+    if not commands or "unicode" in commands:
+        name = _command("unicode", commands)
+        cmd = subparsers.add_parser(
+            name,
+            help="audit and repair Unicode-normalized S3 keys",
+        )
+        unicode_commands = cmd.add_subparsers(
+            dest="unicode_command",
+            required=True,
+        )
+
+        check = unicode_commands.add_parser(
+            "check",
+            parents=[p_root],
+            help="check for non-NFC S3 keys",
+        )
+        check.set_defaults(func=handlers.on_unicode_check)
+
+        fix = unicode_commands.add_parser(
+            "fix",
+            parents=[p_root],
+            help="repair safely verifiable non-NFC S3 keys",
+        )
+        fix.set_defaults(func=handlers.on_unicode_fix)
+
     return parser
 
 
