@@ -4,6 +4,7 @@ Single index of **order and priority** for davo-tools. Process: [`docs/shared/do
 
 ## Now
 
+- [Bug: S3 Unicode normalization](specs/20261203-bug-s3-unicode-normalization.md) — `davo/services/s3sync/`
 - [Bug: s3sync replace-upload cache not updating](specs/20260512-bug-replace-upload-cache.md) — `davo/services/s3sync/`
 
 ## Next
