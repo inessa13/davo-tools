@@ -5,6 +5,7 @@ import logging.config
 import os
 
 from . import errors, services, settings, utils, version
+from .services import inventory
 
 logger = logging.getLogger(__name__)
 
@@ -316,6 +317,7 @@ def init_parser():
         commands=("rename", "iphone-clean-live", "search-duplicates"),
     )
     services.common.init_parser(cmd, _subparsers, commands=("compare",))
+    inventory.add_parser(_subparsers)
 
     cmd = subparsers.add_parser("vid", help="video tools")
     services.photo.cli.init_parser_clips(cmd)
