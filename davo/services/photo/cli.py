@@ -4,6 +4,8 @@ import logging
 import logging.config
 import os
 
+from PIL import Image
+
 import davo
 import davo.utils
 import davo.version
@@ -11,6 +13,26 @@ import davo.version
 from . import helpers
 
 logger = logging.getLogger(__name__)
+
+
+def _positive_pixels(value):
+    try:
+        pixels = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            "size must be a positive integer"
+        ) from exc
+    if pixels <= 0:
+        raise argparse.ArgumentTypeError("size must be a positive integer")
+    return pixels
+
+
+def _output_format(value):
+    extension = "." + value.removeprefix(".").lower()
+    encoder = Image.registered_extensions().get(extension)
+    if encoder not in Image.SAVE:
+        raise argparse.ArgumentTypeError(f"unsupported output format: {value}")
+    return extension, encoder
 
 
 def _form_dpi(value):
@@ -210,9 +232,7 @@ def init_parser(parser=None, subparsers=None, commands=()):
             parents=[p_root, p_recursive, p_verbose, p_silent],
             help="convert images (PIL)",
         )
-        cmd.add_argument(
-            "-P", "--replace-pattern", default="[source]_converted.[Ext]"
-        )
+        cmd.add_argument("-P", "--replace-pattern")
         cmd.add_argument(
             "-R",
             "--rename-processed",
@@ -237,7 +257,29 @@ def init_parser(parser=None, subparsers=None, commands=()):
             action="store_true",
             help="overwrite only an existing default converted output",
         )
-        cmd.add_argument("-t", "--thumbnail", type=int)
+        size = cmd.add_mutually_exclusive_group()
+        size.add_argument("-t", "--thumbnail", type=int)
+        size.add_argument(
+            "-w",
+            "--width",
+            type=_positive_pixels,
+            metavar="PX",
+            help="reduce to this width while preserving proportions",
+        )
+        size.add_argument(
+            "-H",
+            "--height",
+            type=_positive_pixels,
+            metavar="PX",
+            help="reduce to this height while preserving proportions",
+        )
+        cmd.add_argument(
+            "-f",
+            "--format",
+            type=_output_format,
+            metavar="EXT",
+            help="set the output format and filename extension",
+        )
         cmd.add_argument("--skip-no-exif", action="store_true")
         cmd.add_argument("--drop-alpha", action="store_true")
         cmd.set_defaults(
@@ -249,6 +291,9 @@ def init_parser(parser=None, subparsers=None, commands=()):
                 dry_run=namespace.dry_run,
                 rewrite=namespace.rewrite,
                 thumbnail=namespace.thumbnail,
+                width=namespace.width,
+                height=namespace.height,
+                output_format=namespace.format,
                 skip_no_exif=namespace.skip_no_exif,
                 drop_alpha=namespace.drop_alpha,
                 separate_dir=namespace.separate_dir,

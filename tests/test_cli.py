@@ -562,19 +562,35 @@ def test_photo_cli_rejects_legacy_clip_commands(arguments):
 def test_im_convert_cli_forwards_options(mocker):
     handler = mocker.patch.object(photo_cli.helpers, "command_convert")
     namespace = cli.init_parser().parse_args(
-        ["im", "convert", "--dry-run", "-W", "-D", "-v", "-r", "photo.jpg"]
+        [
+            "im",
+            "convert",
+            "--dry-run",
+            "-W",
+            "-D",
+            "-v",
+            "-r",
+            "--width",
+            "1200",
+            "--format",
+            "webp",
+            "photo.jpg",
+        ]
     )
 
     namespace.func(namespace)
 
     assert handler.call_args.kwargs == {
         "root": "photo.jpg",
-        "replace": "[source]_converted.[Ext]",
+        "replace": None,
         "recursive": True,
         "rename_processed": False,
         "dry_run": True,
         "rewrite": True,
         "thumbnail": None,
+        "width": 1200,
+        "height": None,
+        "output_format": (".webp", "WEBP"),
         "skip_no_exif": False,
         "drop_alpha": False,
         "separate_dir": True,
@@ -631,3 +647,47 @@ def test_vid_compress_cli_rejects_invalid_height(height):
         cli.init_parser().parse_args(
             ["vid", "compress", "-H", height, "movie.mov"]
         )
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--width", "0"],
+        ["--height", "-1"],
+        ["--width", "1.5"],
+        ["--width", "10", "--height", "10"],
+        ["-w", "10", "-H", "10"],
+        ["-w", "10", "-t", "10"],
+        ["--width", "10", "-t", "10"],
+        ["--height", "10", "--thumbnail", "10"],
+        ["--format", "unsupported"],
+        ["--format", "psd"],
+    ],
+)
+def test_convert_parser_rejects_invalid_options(options):
+    with pytest.raises(SystemExit) as error:
+        cli.init_parser().parse_args(["im", "convert", *options, "photo.png"])
+
+    assert error.value.code == 2
+
+
+@pytest.mark.parametrize(
+    ("flag", "attribute"), [("-w", "width"), ("-H", "height")]
+)
+def test_convert_short_options(flag, attribute):
+    args = cli.init_parser().parse_args(
+        ["im", "convert", flag, "120", "-f", "webp", "photo.png"]
+    )
+    assert getattr(args, attribute) == 120
+    assert args.format == (".webp", "WEBP")
+
+
+def test_convert_help_lists_short_options(capsys):
+    with pytest.raises(SystemExit) as error:
+        cli.init_parser().parse_args(["im", "convert", "--help"])
+
+    assert error.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "-w PX, --width PX" in help_text
+    assert "-H PX, --height PX" in help_text
+    assert "-f EXT, --format EXT" in help_text

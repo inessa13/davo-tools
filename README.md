@@ -212,6 +212,13 @@ a successful write. After writing files it reports total original and result
 sizes and the percentage reduction. With `-v/--verbose` each file line also
 ends with `(NN.NN% reduction)`.
 
+Use `--width PX` or `--height PX` to reduce one side while preserving
+proportions. These options never upscale and are mutually exclusive with
+each other and `-t/--thumbnail`. Use `--format EXT` to select a Pillow output
+format and replace the final filename extension, including with `-D` or `-P`.
+Extensions are case-insensitive and may start with a dot. Use `--drop-alpha`
+to save a transparent image as JPEG.
+
 ```bash
 davo im convert photo.jpg
 davo im convert -0 photo.jpg
@@ -219,6 +226,11 @@ davo im convert -W photo.jpg
 davo im convert -D photo.jpg
 davo im convert -v photo.jpg
 davo im convert -t 800 photo.jpg
+davo im convert --width 1200 photo.jpg
+davo im convert --height 800 --format webp photo.png
+davo im convert -H 800 -f webp photo.png
+davo im convert -D --format webp photos/photo.png
+davo im convert --format webp -P '[source:name]_small.jpg' photo.png
 ```
 
 `davo pdf form` creates a PDF from PDF, JPEG, PNG, BMP, TXT, and HTML inputs, fitting each

@@ -610,12 +610,16 @@ def command_convert(
     rewrite=False,
     separate_dir=False,
     verbose=False,
+    *,
+    width=None,
+    height=None,
+    output_format=None,
 ):
     """
     Convert command.
 
     :param str root:
-    :param str replace: replace pattern
+    :param str replace: explicit replace pattern, or None for the default
     :param boot recursive:
     :param int thumbnail:
     :param bool skip_no_exif: skip files with no exif data
@@ -623,7 +627,14 @@ def command_convert(
     :param bool dry_run: report planned conversions without writing files
     :param bool separate_dir: write under cwd/davo_im_convert instead of suffix
     :param bool verbose: append per-file reduction percent to the name line
+    :param int width: maximum pixel width
+    :param int height: maximum pixel height
+    :param tuple output_format: filename extension and Pillow format identifier
     """
+    is_default = replace is None
+    if is_default:
+        replace = _CONVERT_REPLACE_DEFAULT
+    extension, encoder = output_format or (None, None)
     index = 1
     converted = 0
     commit = not dry_run
@@ -642,7 +653,6 @@ def command_convert(
             if exif is None:
                 continue
 
-        is_default = replace == _CONVERT_REPLACE_DEFAULT
         if separate_dir:
             mirrored = davo.utils.path.mirrored_under(file_path, output_root)
             if mirrored is None:
@@ -665,6 +675,8 @@ def command_convert(
                 continue
             file_path_new = os.path.join(file_root, new_name)
 
+        if extension:
+            file_path_new = os.path.splitext(file_path_new)[0] + extension
         dest_rel = os.path.relpath(file_path_new)
 
         if os.path.exists(file_path_new):
@@ -697,11 +709,20 @@ def command_convert(
             continue
         davo.utils.path.ensure(file_path_new, commit=commit)
 
-        if thumbnail or not utils.is_ext_same(file_base, new_name):
+        if (
+            thumbnail
+            or width
+            or height
+            or encoder
+            or not utils.is_ext_same(file_base, new_name)
+        ):
             utils.image_convert(
                 path_source=file_path,
                 path_dest=file_path_new,
                 thumbnail=thumbnail,
+                width=width,
+                height=height,
+                encoder=encoder,
                 save_exif=True,
                 save_mtime=True,
                 drop_alpha=drop_alpha,

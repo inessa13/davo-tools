@@ -224,6 +224,10 @@ def image_convert(
     save_mtime=False,
     drop_alpha=False,
     commit=False,
+    *,
+    width=None,
+    height=None,
+    encoder=None,
 ):
     """
     Convert image with options (using PIL/pillow).
@@ -235,10 +239,14 @@ def image_convert(
     :param bool save_mtime:
     :param bool drop_alpha:
     :param bool commit:
+    :param int width: maximum pixel width
+    :param int height: maximum pixel height
+    :param str encoder: explicit Pillow format identifier
     """
     image = image_load_pil(path_source)
     if not image:
         return
+    source_image = image
 
     load_truncated_images = ImageFile.LOAD_TRUNCATED_IMAGES
     if image.format == "JPEG":
@@ -248,16 +256,31 @@ def image_convert(
         if thumbnail:
             image.thumbnail((thumbnail, thumbnail))
 
-        save_options = {}
+        target_size = image.size
+        if width and width < image.width:
+            scaled_height = round(image.height * width / image.width)
+            target_size = width, max(1, scaled_height)
+        elif height and height < image.height:
+            scaled_width = round(image.width * height / image.height)
+            target_size = max(1, scaled_width), height
 
-        if save_exif and (exif_ := image.info.get("exif")):
+        if target_size != image.size:
+            if image.mode == "1":
+                image = image.convert("L")
+            elif image.mode == "P":
+                mode = "RGBA" if image.has_transparency_data else "RGB"
+                image = image.convert(mode)
+            image = image.resize(target_size, Image.Resampling.LANCZOS)
+
+        save_options = {}
+        if save_exif and (exif_ := source_image.info.get("exif")):
             save_options["exif"] = exif_
 
         if drop_alpha:
             image = image.convert("RGB")
 
         if commit:
-            image.save(path_dest, **save_options)
+            image.save(path_dest, format=encoder, **save_options)
             if save_mtime:
                 os.utime(
                     path_dest,
@@ -269,6 +292,8 @@ def image_convert(
     finally:
         ImageFile.LOAD_TRUNCATED_IMAGES = load_truncated_images
         image.close()
+        if image is not source_image:
+            source_image.close()
 
 
 def int2frac(value):

@@ -1,8 +1,10 @@
+import os
+
+import pytest
 from PIL import Image, ImageFile
 
+from davo import cli
 from davo.services.photo import helpers, utils
-
-_DEFAULT_REPLACE = "[source]_converted.[Ext]"
 
 
 def _truncated_panorama(path):
@@ -13,7 +15,7 @@ def _truncated_panorama(path):
 def _convert(path, **kwargs):
     helpers.command_convert(
         root=str(path),
-        replace=kwargs.get("replace", _DEFAULT_REPLACE),
+        replace=kwargs.get("replace"),
         recursive=kwargs.get("recursive", False),
         thumbnail=kwargs.get("thumbnail"),
         skip_no_exif=False,
@@ -284,3 +286,125 @@ def test_command_convert_dry_run_does_not_log_sizes(tmp_path, caplog):
     messages = [record.getMessage() for record in caplog.records]
     assert not any("reduction)" in message for message in messages)
     assert not any(message.startswith("total:") for message in messages)
+
+
+@pytest.mark.parametrize(
+    ("source_size", "option", "limit", "expected"),
+    [
+        ((101, 61), "--width", "50", (50, 30)),
+        ((61, 101), "--height", "50", (30, 50)),
+        ((61, 101), "--width", "100", (61, 101)),
+        ((7001, 3), "--width", "100", (100, 1)),
+    ],
+)
+def test_convert_cli_resize(tmp_path, source_size, option, limit, expected):
+    source = tmp_path / "photo.png"
+    Image.new("RGB", source_size).save(source)
+    args = cli.init_parser().parse_args(
+        ["im", "convert", option, limit, str(source)]
+    )
+    args.func(args)
+
+    with Image.open(tmp_path / "photo_converted.png") as result:
+        assert result.size == expected
+        assert result.format == "PNG"
+
+
+@pytest.mark.parametrize(
+    ("options", "output"),
+    [
+        ([], "photos/photo_converted.webp"),
+        (["-D"], "davo_im_convert/photos/photo.webp"),
+        (["-P", "[source:name]_small.jpg"], "photos/photo_small.webp"),
+    ],
+)
+def test_convert_cli_format(tmp_path, monkeypatch, options, output):
+    monkeypatch.chdir(tmp_path)
+    source = tmp_path / "photos" / "photo.png"
+    source.parent.mkdir()
+    Image.new("RGBA", (80, 60), (255, 0, 0, 128)).save(source)
+    parser = cli.init_parser()
+    arguments = [
+        "im",
+        "convert",
+        "--format",
+        ".WeBP",
+        "--height",
+        "30",
+        *options,
+        "photos/photo.png",
+    ]
+    destination = tmp_path / output
+    args = parser.parse_args([*arguments, "--dry-run"])
+    args.func(args)
+    assert not destination.exists()
+    assert not (tmp_path / "davo_im_convert").exists()
+
+    args = parser.parse_args(arguments)
+    args.func(args)
+    with Image.open(destination) as result:
+        assert result.format == "WEBP"
+        assert result.size == (40, 30)
+        assert result.getpixel((0, 0))[3] == 128
+
+
+@pytest.mark.parametrize(
+    ("pattern", "can_rewrite"),
+    [
+        ([], True),
+        (["-P", "[source:name]_converted.jpg"], False),
+        (["-P", "[source]_converted.[Ext]"], False),
+    ],
+)
+def test_convert_cli_format_collision(tmp_path, pattern, can_rewrite):
+    source = tmp_path / "photo.png"
+    Image.new("RGB", (8, 8)).save(source)
+    destination = tmp_path / "photo_converted.webp"
+    destination.write_bytes(b"existing")
+    parser = cli.init_parser()
+    arguments = ["im", "convert", "--format", "webp", *pattern, str(source)]
+
+    args = parser.parse_args(arguments)
+    args.func(args)
+    assert destination.read_bytes() == b"existing"
+
+    args = parser.parse_args([*arguments, "-W"])
+    args.func(args)
+    if can_rewrite:
+        with Image.open(destination) as result:
+            assert result.format == "WEBP"
+    else:
+        assert destination.read_bytes() == b"existing"
+
+
+def test_convert_cli_jpeg_preserves_exif_and_mtime(tmp_path):
+    source = tmp_path / "photo.png"
+    exif = Image.Exif()
+    exif[274] = 6
+    Image.new("RGBA", (80, 60), (255, 0, 0, 128)).save(source, exif=exif)
+    mtime = 1_700_000_000
+    os.utime(source, (mtime, mtime))
+    args = cli.init_parser().parse_args(
+        [
+            "im",
+            "convert",
+            "--format",
+            "jpeg",
+            "--width",
+            "40",
+            "--drop-alpha",
+            "--rename-processed",
+            str(source),
+        ]
+    )
+    args.func(args)
+
+    destination = tmp_path / "photo_converted.jpeg"
+    with Image.open(destination) as result:
+        assert result.format == "JPEG"
+        assert result.mode == "RGB"
+        assert result.size == (40, 30)
+        assert result.getexif()[274] == 6
+    assert destination.stat().st_mtime == mtime
+    assert not source.exists()
+    assert (tmp_path / "photo_processed.png").exists()
