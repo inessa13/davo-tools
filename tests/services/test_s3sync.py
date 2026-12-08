@@ -287,7 +287,7 @@ def test_on_diff_excludes_ignored_remote_keys(tmp_path, monkeypatch, no_cache):
 
     monkeypatch.setattr(utils, "iter_remote_path", iter_remote)
     monkeypatch.setattr(cache.cache, "init", lambda: None)
-    monkeypatch.setattr(cache.cache, "total", lambda: 1)
+    monkeypatch.setattr(cache.cache, "needs_full_refresh", lambda: False)
     monkeypatch.setitem(conf._CONFIG, "IGNORE", ("audio",))
 
     namespace = SimpleNamespace(

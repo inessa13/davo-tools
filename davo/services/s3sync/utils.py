@@ -3,6 +3,8 @@ import dataclasses
 import logging
 import os
 import re
+import sys
+import time
 
 import boto.s3
 import boto.s3.bucket
@@ -181,36 +183,74 @@ def _iter_remote(bucket, depth=None, **params):
         yield key
 
 
-def update_cache(bucket, reprint=None):
-    if cache.cache.total():
-        cache.cache.clear()
-
-    if reprint:
-        reprint[0] = "connecting..."
-
-    it = iter_remote_path(
-        bucket, path="", current_root="", recursive=True, cached=False
-    )
-    for index, s3key in enumerate(it):
-        if reprint and index % 100 == 0:
-            reprint[0] = "loading... ({})".format(index)
-        cache.cache.update(
-            s3key.name,
-            {
-                "name": s3key.name,
-                "size": s3key.size,
-                "last_modified": s3key.last_modified,
-                "etag": s3key.etag,
-            },
+def cache_update_prefix(path):
+    if path is None:
+        return ""
+    root = conf.get("PROJECT_ROOT")
+    target = os.path.abspath(path)
+    if os.path.isabs(path) or os.path.commonpath((root, target)) != root:
+        raise davo.errors.UserError(
+            "cache path must be relative and inside project"
         )
+    relative = os.path.relpath(target, root)
+    return "" if relative == "." else relative.replace(os.sep, "/")
 
-    if reprint:
-        reprint[0] = "saving..."
 
-    cache.cache.flush()
+def _cache_pages(bucket, prefix):
+    marker = ""
+    while True:
+        page = bucket.get_all_keys(prefix=prefix, marker=marker)
+        yield page
+        if not page.is_truncated:
+            return
+        marker = page.next_marker or page[-1].name
 
-    if reprint:
-        reprint[0] = "saved successfully"
+
+def update_cache(bucket, prefix="", show_progress=False):
+    prefixes = key_normalization.prefix_variants(prefix) if prefix else ()
+    interactive = show_progress and sys.stderr.isatty()
+    count = 0
+    last_update = float("-inf")
+
+    def report(force=False):
+        nonlocal last_update
+        now = time.monotonic()
+        if interactive and (force or now - last_update >= 0.2):
+            print(
+                f"\rUpdating S3 cache: {count} objects\033[K",
+                end="", file=sys.stderr, flush=True,
+            )
+            last_update = now
+
+    report(force=True)
+    try:
+        with cache.cache.refresh(prefixes):
+            for scope in prefixes or ("",):
+                for page in _cache_pages(bucket, scope):
+                    for key in page:
+                        if not isinstance(key, boto.s3.key.Key):
+                            continue
+                        if key.name.endswith("/") or (
+                            scope and key.name != scope
+                            and not key.name.startswith(scope + "/")
+                        ):
+                            continue
+                        cache.cache.update(
+                            key.name,
+                            {
+                                "name": key.name,
+                                "size": key.size,
+                                "last_modified": key.last_modified,
+                                "etag": key.etag,
+                            },
+                        )
+                        count += 1
+                        report()
+                    report(force=True)
+    finally:
+        if interactive:
+            print(file=sys.stderr, flush=True)
+    return count
 
 
 def check_file_type(filename, types):

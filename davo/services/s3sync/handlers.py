@@ -231,7 +231,7 @@ def on_diff(namespace, print_details=True):
 
     if not namespace.no_cache:
         cache.cache.init()
-        if not cache.cache.total():
+        if cache.cache.needs_full_refresh():
             logger.info("updating cache...")
             utils.update_cache(bucket)
 
@@ -635,13 +635,16 @@ def _confirm_update(name, data, *values):
     return values_map[input_data[0]]
 
 
-def on_cache_update(_namespace):
+def on_cache_update(namespace):
     conf.init()
-    cache.cache.init()
+    prefix = utils.cache_update_prefix(namespace.path)
     bucket = utils.connect_bucket()
-    with reprint.output() as output:
-        utils.update_cache(bucket, reprint=output)
-    logger.info("cached %d remote objects", cache.cache.total())
+    cache.cache.init()
+    try:
+        count = utils.update_cache(bucket, prefix=prefix, show_progress=True)
+    finally:
+        cache.cache.close()
+    logger.info("cached %d remote objects", count)
 
 
 def on_unicode_check(namespace):

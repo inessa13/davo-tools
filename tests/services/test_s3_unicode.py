@@ -265,7 +265,9 @@ def test_ordinary_sync_rejects_non_nfc_remote_key(
 
     monkeypatch.setattr(utils, "iter_remote_path", iter_remote)
     monkeypatch.setattr(handlers.cache.cache, "init", lambda: None)
-    monkeypatch.setattr(handlers.cache.cache, "total", lambda: 1)
+    monkeypatch.setattr(
+        handlers.cache.cache, "needs_full_refresh", lambda: False
+    )
 
     with pytest.raises(errors.UserError, match="unicode fix"):
         handlers.on_diff(

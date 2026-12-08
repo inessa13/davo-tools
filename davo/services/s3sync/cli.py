@@ -221,6 +221,7 @@ def init_parser(parser=None, subparsers=None, commands=()):
     if not commands or "cache-update" in commands:
         name = _command("cache-update", commands)
         cmd = subparsers.add_parser(name, help="update cache")
+        cmd.add_argument("path", nargs="?", help="path relative to cwd")
         cmd.set_defaults(func=handlers.on_cache_update)
 
     if not commands or "unicode" in commands:

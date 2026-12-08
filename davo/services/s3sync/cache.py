@@ -1,6 +1,7 @@
 import os
 import sqlite3
 import threading
+from contextlib import contextmanager
 
 from . import conf
 
@@ -44,6 +45,30 @@ class Cache:
         )
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.cursor().execute(QUERY_CREATE_TABLE)
+
+    def needs_full_refresh(self):
+        partial = self.conn.execute("PRAGMA user_version").fetchone()[0]
+        return bool(partial) or not self.total()
+
+    @contextmanager
+    def refresh(self, prefixes):
+        with self._lock, self.conn:
+            partial = bool(prefixes) and self.needs_full_refresh()
+            if not prefixes:
+                self.clear()
+            for prefix in prefixes:
+                subtree = prefix + "/"
+                # Under SQLite BINARY ordering, "/" immediately precedes "0".
+                self.conn.execute(
+                    "DELETE FROM s3keys WHERE name = ? "
+                    "OR (name >= ? AND name < ?)",
+                    (prefix, subtree, prefix + "0"),
+                )
+            yield
+            self.conn.execute(
+                "PRAGMA user_version = 1" if partial
+                else "PRAGMA user_version = 0"
+            )
 
     def update(self, name, data):
         self._lock.acquire()

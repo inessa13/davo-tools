@@ -87,6 +87,17 @@ blocks. Root-level `dest_path` and `ignore` also move into `compare`. Legacy
 files are not read. `davo s3 init BUCKET` creates or updates the current
 project's `.davo-tools.yaml` with `s3.BUCKET`.
 
+### Refreshing the S3 cache
+
+Run `davo s3 cache-update` to refresh the whole bucket. To refresh an object
+or a directory subtree, pass a path relative to your current directory
+within the S3 project.
+
+```bash
+davo s3 cache-update photos/cover.jpg
+davo s3 cache-update photos/2026
+```
+
 ## S3 and Unicode filenames
 
 S3 synchronization uses Unicode NFC as the canonical form for object keys and
