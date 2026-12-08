@@ -1921,6 +1921,7 @@ def command_pdf_compress(
     rename_processed: bool = False,
     separate_dir: bool = False,
     recursive: bool = False,
+    keep_text: bool = False,
 ):
     arguments = [inf] if isinstance(inf, str) else inf
     inputs = [_pdf_path(root, path) for path in arguments]
@@ -1969,6 +1970,7 @@ def command_pdf_compress(
             quality=quality,
             grayscale=grayscale,
             rebuild=rebuild,
+            keep_text=keep_text,
             rewrite=rewrite,
             rename_processed=rename_processed,
             verbose=verbose,

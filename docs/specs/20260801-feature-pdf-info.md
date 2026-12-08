@@ -177,3 +177,11 @@ effective raster DPI from placed image content.
 - Multiple DPI ranges per page
 - Paper name detection such as `A4` / `Letter`
 - A `davo file` alias for the command in the MVP
+
+## OCR scans and layer counts
+
+Classify a page as `raster+ocr` when exactly one raster placement covers at
+least 90% of the visible page by default and the page has only hidden text
+and no vector drawings. Append the count in parentheses to `Type` when there
+are at least two layers. Count each raster placement, vector graphics as a
+group, and visible and hidden text as separate groups.

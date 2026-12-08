@@ -1960,6 +1960,7 @@ def test_inspect_pages_classifies_text_vector_empty_and_mixed(fake_fitz):
         "empty",
         "mixed",
     ]
+    assert [row["layer_count"] for row in rows] == [1, 1, 0, 2]
     assert [row["resolution"] for row in rows[:3]] == ["-", "-", "-"]
     assert [row["image_size_px"] for row in rows[:3]] == ["-", "-", "-"]
     assert [row["quality"] for row in rows[:3]] == ["-", "-", "-"]
@@ -2006,6 +2007,7 @@ def test_inspect_pages_classifies_raster_and_formats_metadata(fake_fitz):
             "orientation": "portrait",
             "page_size": "a4",
             "text": "-",
+            "layer_count": 1,
         }
     ]
 
@@ -2137,6 +2139,7 @@ def test_inspect_pages_uses_visible_bbox_and_reused_xref_for_multi_raster(
             "orientation": "portrait",
             "page_size": "a4",
             "text": "-",
+            "layer_count": 2,
         }
     ]
 
@@ -2885,6 +2888,7 @@ def test_command_pdf_compress_rebuilds_by_default(monkeypatch):
                 "quality": 55,
                 "grayscale": True,
                 "rebuild": True,
+                "keep_text": False,
                 "rewrite": False,
                 "verbose": True,
                 "rename_processed": False,
@@ -2979,3 +2983,127 @@ def test_pdf_compress_separate_dir_rewrite_and_partial_success(
     assert output.read_bytes().startswith(b"%PDF")
     assert Path("a_processed.pdf").exists()
     assert Path("bad.pdf").exists()
+
+
+@pytest.mark.parametrize(
+    ("rotation", "covered", "visible", "image_count"),
+    [(0, False, False, 1), (90, False, True, 1), (0, True, True, 2)],
+)
+@pytest.mark.parametrize("keep_text_flag", ["-k", "--keep-text"])
+def test_pdf_compress_keeps_searchable_text(
+    tmp_path, monkeypatch, rotation, covered, visible, image_count, keep_text_flag
+):
+    pymupdf = pytest.importorskip("pymupdf")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(pdf.os.path, "exists", lambda name: Path(name).exists())
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=200, height=300)
+        page.insert_image(
+            (0, 0, 100, 300), stream=make_png_bytes(), keep_proportion=False
+        )
+        if visible and covered:
+            page.insert_text((105, 40), "Caption")
+        page.insert_image(
+            (100, 0, 200, 300), stream=make_png_bytes(), keep_proportion=False
+        )
+        if visible and not covered:
+            page.insert_text((105, 40), "Caption")
+        page.insert_text((20, 70), "Searchable", render_mode=3)
+        page.set_cropbox((5, 5, 195, 295))
+        page.set_rotation(rotation)
+        doc.new_page().insert_text((40, 40), "Text only")
+        doc.save("scan.pdf")
+
+    parser = argparse.ArgumentParser()
+    photo_cli.init_parser_pdf(parser)
+    args = parser.parse_args(
+        ["compress", keep_text_flag, "-D", "--dpi", "72", "scan.pdf"]
+    )
+    args.func(args)
+
+    path = "davo_pdf_compress/scan.pdf"
+    with pymupdf.open(path) as doc:
+        page = doc[0]
+        assert len(page.get_image_info()) == image_count
+        assert page.rotation == rotation
+        assert page.cropbox == pymupdf.Rect(5, 5, 195, 295)
+        assert len(page.search_for("Searchable")) == 1
+        assert page.get_text().count("Caption") == int(visible)
+        assert doc[1].get_text().strip() == "Text only"
+        assert not doc[1].get_image_info()
+    assert pdf.inspect_pages(path)[0]["text"] == (
+        "mixed" if visible else "hidden"
+    )
+
+
+def test_pdf_info_reports_raster_ocr_and_layer_counts(tmp_path, monkeypatch):
+    pymupdf = pytest.importorskip("pymupdf")
+    monkeypatch.setattr(pdf.os.path, "exists", lambda name: Path(name).exists())
+    path = tmp_path / "layers.pdf"
+    image = make_png_bytes()
+    with pymupdf.open() as doc:
+        for variant in ("full", "small", "extra", "vector", "visible", "reuse"):
+            page = doc.new_page(width=200, height=300)
+            bounds = (0, 0, 50, 50) if variant == "small" else page.rect
+            xref = page.insert_image(
+                bounds, stream=image, keep_proportion=False
+            )
+            if variant in ("extra", "reuse"):
+                page.insert_image((10, 10, 40, 40), xref=xref)
+            if variant != "reuse":
+                page.insert_text((20, 60), "Searchable", render_mode=3)
+            if variant == "visible":
+                page.insert_text((20, 80), "Caption")
+            if variant == "vector":
+                page.draw_rect((20, 20, 70, 70))
+            page.set_cropbox((5, 5, 195, 295))
+            page.set_rotation(90)
+        doc.save(path)
+
+    rows = pdf.inspect_pages(str(path))
+    assert [(row["type"], row["layer_count"]) for row in rows] == [
+        ("raster+ocr", 2),
+        ("mixed", 2),
+        ("mixed", 3),
+        ("mixed", 3),
+        ("mixed", 3),
+        ("multi-raster", 2),
+    ]
+    assert rows[0]["text"] == "hidden"
+    for table in (True, False):
+        for compact in (True, False):
+            report = pdf.format_page_info_report(
+                rows, table=table, compact=compact
+            )
+            assert "raster+ocr (2)" in report
+            assert "multi-raster (2)" in report
+
+
+def test_pdf_compress_keep_text_subsets_embedded_font(tmp_path, monkeypatch):
+    pymupdf = pytest.importorskip("pymupdf")
+    monkeypatch.setattr(pdf.os.path, "exists", lambda name: Path(name).exists())
+    source = tmp_path / "source.pdf"
+    output = tmp_path / "output.pdf"
+    font = pymupdf.Font("helv").buffer
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_image(page.rect, stream=make_png_bytes())
+        page.insert_font(fontname="Embedded", fontbuffer=font)
+        page.insert_text((40, 40), "Caption", fontname="Embedded")
+        page.insert_text(
+            (40, 60), "Searchable", fontname="Embedded", render_mode=3
+        )
+        expected_text = page.get_text()
+        doc.save(source)
+
+    assert pdf.compress_file(
+        str(source), str(output), 72, rebuild=True, keep_text=True
+    )
+
+    with pymupdf.open(output) as doc:
+        page = doc[0]
+        font_xref = page.get_fonts()[0][0]
+        assert len(doc.extract_font(font_xref)[-1]) < len(font)
+        assert page.get_text() == expected_text
+        assert {span["type"] for span in page.get_texttrace()} == {0, 3}
+        assert len(page.get_image_info()) == 1

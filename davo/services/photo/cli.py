@@ -1104,6 +1104,10 @@ def init_parser_pdf(
                 "images"
             ),
         )
+        cmd.add_argument(
+            "-k", "--keep-text", action="store_true",
+            help="preserve visible text and hidden OCR",
+        )
         cmd.set_defaults(
             func=lambda namespace: helpers.command_pdf_compress(  # noqa
                 root=root(namespace),
@@ -1113,6 +1117,7 @@ def init_parser_pdf(
                 quality=namespace.quality,
                 grayscale=namespace.grayscale,
                 rebuild=True,
+                keep_text=namespace.keep_text,
                 separate_dir=namespace.separate_dir,
                 recursive=namespace.recursive,
                 rewrite=namespace.rewrite,

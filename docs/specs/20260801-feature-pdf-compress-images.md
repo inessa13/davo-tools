@@ -106,3 +106,11 @@ full-page rasterization.
 - Allow `-o` only with one explicit file and without `-D`.
 - Apply the existing rewrite and processed-marker rules per file. Protect
   every selected input from all output targets and continue after file errors.
+
+## Preserve text during raster compression
+
+With `-k/--keep-text`, retain visible PDF text and hidden OCR. Flatten the
+background to one JPEG when the page allows it. When objects overlap in
+paint order or cannot be separated safely, compress images in place. Copy
+text pages with no images. The flag applies to every input in a batch.
+The output embeds only the used glyphs for fonts that PyMuPDF can subset.
