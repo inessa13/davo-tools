@@ -1641,7 +1641,7 @@ def test_extract_images_whole_page_mode_renders_selected_pages(
                 "--grayscale",
             ],
             {
-                "inf": "scan.pdf",
+                "inf": ["scan.pdf"],
                 "out": "small.pdf",
                 "dpi": 200,
                 "quality": 60,
@@ -1853,7 +1853,7 @@ def test_init_parser_pdf_help_documents_positional_input(
         ("delete", ["scan.pdf", "-p", "1"], "scan.pdf"),
         ("split", ["scan.pdf", "-p", "1"], "scan.pdf"),
         ("clean", ["scan.pdf"], "scan.pdf"),
-        ("compress", ["scan.pdf"], "scan.pdf"),
+        ("compress", ["scan.pdf"], ["scan.pdf"]),
         ("extract", ["scan.pdf"], "scan.pdf"),
         ("scale", ["scan.pdf"], "scan.pdf"),
     ],
@@ -2887,6 +2887,95 @@ def test_command_pdf_compress_rebuilds_by_default(monkeypatch):
                 "rebuild": True,
                 "rewrite": False,
                 "verbose": True,
+                "rename_processed": False,
+                "separate_dir": False,
+                "protected_inputs": ("/root/a.pdf",),
             },
         )
     ]
+
+
+@pytest.mark.parametrize("recursive", [False, True])
+def test_pdf_compress_cli_expands_directories_and_mirrors_paths(
+    tmp_path, monkeypatch, recursive
+):
+    monkeypatch.chdir(tmp_path)
+    for name in (
+        "scans/a.PDF", "scans/sub/b.pdf", "scans/ignore.txt",
+        "davo_pdf_compress/old.pdf", "explicit.pdf",
+    ):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+    calls = []
+    monkeypatch.setattr(
+        pdf, "compress_file",
+        lambda source, target, **options: calls.append(
+            (source, Path(target).relative_to(tmp_path).as_posix(), options)
+        ) or True,
+    )
+    parser = argparse.ArgumentParser()
+    photo_cli.init_parser_pdf(parser)
+    flags = ["-r"] if recursive else []
+    args = parser.parse_args(
+        ["compress", "-D", "-W", *flags, "explicit.pdf", "scans", "."]
+    )
+    args.func(args)
+
+    expected = ["explicit.pdf", "scans/a.PDF"]
+    if recursive:
+        expected.append("scans/sub/b.pdf")
+    assert [source for source, _, _ in calls] == expected
+    for source, target, options in calls:
+        assert target == f"davo_pdf_compress/{source}"
+        assert options["rewrite"]
+        assert options["separate_dir"]
+
+
+@pytest.mark.parametrize(
+    ("inputs", "separate_dir"),
+    [(["a.pdf", "b.pdf"], False), (["."], False), (["a.pdf"], True)],
+)
+def test_pdf_compress_rejects_ambiguous_output(inputs, separate_dir):
+    with pytest.raises(helpers.errors.UserError, match="-o requires"):
+        helpers.command_pdf_compress(
+            None, "out.pdf", inputs, 300, 80, separate_dir=separate_dir
+        )
+
+
+def test_pdf_compress_protects_other_batch_inputs(fake_fitz, monkeypatch):
+    source = "/a.pdf"
+    target = "/a_compressed_300dpi.pdf"
+    monkeypatch.setattr(pdf.os.path, "exists", lambda path: path in {source, target})
+    assert not pdf.compress_file(
+        source, None, 300, rewrite=True, protected_inputs=[target]
+    )
+    assert not fake_fitz["__created__"]
+
+
+def test_pdf_compress_separate_dir_rewrite_and_partial_success(
+    tmp_path, monkeypatch
+):
+    pymupdf = pytest.importorskip("pymupdf")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(pdf.os.path, "exists", lambda path: Path(path).exists())
+    with pymupdf.open() as doc:
+        doc.new_page().insert_text((40, 40), "sample")
+        doc.save("a.pdf")
+    output = tmp_path / "davo_pdf_compress" / "a.pdf"
+    helpers.command_pdf_compress(None, None, "a.pdf", 72, 80, separate_dir=True)
+    assert output.is_file()
+
+    output.write_bytes(b"existing")
+    helpers.command_pdf_compress(None, None, "a.pdf", 72, 80, separate_dir=True)
+    assert output.read_bytes() == b"existing"
+
+    Path("bad.pdf").write_bytes(b"invalid PDF")
+    helpers.command_pdf_compress(
+        None, None, ["bad.pdf", "a.pdf"], 72, 80,
+        separate_dir=True, rewrite=True, rename_processed=True,
+    )
+    assert output.read_bytes().startswith(b"%PDF")
+    assert Path("a_processed.pdf").exists()
+    assert Path("bad.pdf").exists()

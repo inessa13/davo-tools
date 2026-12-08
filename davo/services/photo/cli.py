@@ -1068,7 +1068,15 @@ def init_parser_pdf(
         )
         cmd.add_argument("-o", "--out", action="store")
         add_rename_processed(cmd)
-        add_input_argument(cmd)
+        add_input_argument(cmd, multiple=True)
+        cmd.add_argument(
+            "-D", "--separate-dir", action="store_true",
+            help="mirror outputs under ./davo_pdf_compress/",
+        )
+        cmd.add_argument(
+            "-r", "--recursive", action="store_true",
+            help="include PDFs in subdirectories of input directories",
+        )
         cmd.add_argument(
             "-d",
             "--dpi",
@@ -1105,6 +1113,8 @@ def init_parser_pdf(
                 quality=namespace.quality,
                 grayscale=namespace.grayscale,
                 rebuild=True,
+                separate_dir=namespace.separate_dir,
+                recursive=namespace.recursive,
                 rewrite=namespace.rewrite,
                 rename_processed=namespace.rename_processed,
                 verbose=namespace.verbose,

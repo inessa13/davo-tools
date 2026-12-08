@@ -2481,6 +2481,9 @@ def compress_file(
     verbose: bool = False,
     rewrite: bool = False,
     rename_processed: bool = False,
+    *,
+    separate_dir: bool = False,
+    protected_inputs: Iterable[str] = (),
 ) -> bool:
     fitz = _import_fitz("compression")
 
@@ -2490,14 +2493,14 @@ def compress_file(
     normalized_dpi = _normalize_compress_dpi(dpi)
     normalized_quality = _normalize_compress_quality(quality)
 
-    automatic_output = output_path is None
-    if automatic_output:
+    automatic_output = output_path is None or separate_dir
+    if output_path is None:
         output_path = _default_output(
             input_file, f"_compressed_{normalized_dpi}dpi"
         )
     if not _allow_output_targets(
         "compress",
-        [input_file],
+        [input_file, *protected_inputs],
         [output_path],
         rewrite=rewrite,
         automatic_output=automatic_output,
@@ -2512,6 +2515,8 @@ def compress_file(
         return False
 
     try:
+        if separate_dir:
+            os.makedirs(os.path.dirname(output_path), exist_ok=True)
         with _open_pdf(fitz, input_file, "compress") as doc:
             if rebuild:
                 _rebuild_pdf_pages(

@@ -1911,7 +1911,7 @@ def command_pdf_clean(
 def command_pdf_compress(
     root,
     out: str,
-    inf: str,
+    inf: str | list[str],
     dpi: int,
     quality: int,
     grayscale: bool = False,
@@ -1919,20 +1919,64 @@ def command_pdf_compress(
     verbose: bool = False,
     rewrite: bool = False,
     rename_processed: bool = False,
+    separate_dir: bool = False,
+    recursive: bool = False,
 ):
-    status = pdf.compress_file(
-        _pdf_path(root, inf),
-        _pdf_path(root, out),
-        dpi=dpi,
-        quality=quality,
-        grayscale=grayscale,
-        rebuild=rebuild,
-        rewrite=rewrite,
-        rename_processed=rename_processed,
-        verbose=verbose,
+    arguments = [inf] if isinstance(inf, str) else inf
+    inputs = [_pdf_path(root, path) for path in arguments]
+    if out is not None and (
+        separate_dir or len(inputs) != 1 or os.path.isdir(inputs[0])
+    ):
+        raise errors.UserError(
+            "pdf compress: -o requires one input file and cannot be used with -D"
+        )
+
+    output_root = (
+        davo.utils.path.command_output_dir("pdf", "compress")
+        if separate_dir else None
     )
-    status_h = "prepared" if status else "failed"
-    logger.info("pdf %s: %s", status_h, out or inf)
+    sources = {}
+    for path in inputs:
+        candidates = [path]
+        if os.path.isdir(path):
+            candidates = sorted(
+                file for file in davo.utils.path.iter_files(path, recursive)
+                if os.path.splitext(file)[1].lower() == ".pdf"
+            )
+            if not candidates:
+                logger.warning("pdf.compress: no PDFs found in %s", path)
+        for source in candidates:
+            key = os.path.normcase(os.path.realpath(source))
+            if output_root and (
+                davo.utils.path.is_under(source, output_root)
+                or davo.utils.path.is_under(key, os.path.realpath(output_root))
+            ):
+                continue
+            sources.setdefault(key, source)
+
+    selected = tuple(sources.values())
+    for source in selected:
+        target = _pdf_path(root, out)
+        if output_root:
+            target = davo.utils.path.mirrored_under(source, output_root)
+            if target is None:
+                logger.warning("source outside cwd, skipped: %s", source)
+                continue
+        status = pdf.compress_file(
+            source,
+            target,
+            dpi=dpi,
+            quality=quality,
+            grayscale=grayscale,
+            rebuild=rebuild,
+            rewrite=rewrite,
+            rename_processed=rename_processed,
+            verbose=verbose,
+            separate_dir=separate_dir,
+            protected_inputs=selected,
+        )
+        status_label = "prepared" if status else "failed"
+        logger.info("pdf %s: %s", status_label, target or source)
 
 
 def command_pdf_form(
