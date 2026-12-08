@@ -669,6 +669,17 @@ def _get_page_text(page: Any) -> str:
     raise RuntimeError("PyMuPDF page object does not support text API")
 
 
+def _get_page_text_status(page: Any) -> str:
+    kinds = set()
+    for span in page.get_texttrace():
+        if any(not chr(char[0]).isspace() for char in span["chars"]):
+            hidden = span["type"] == 3 or span["opacity"] == 0
+            kinds.add("hidden" if hidden else "text")
+    if len(kinds) == 2:
+        return "mixed"
+    return next(iter(kinds), "-")
+
+
 def _get_page_drawings(page: Any) -> List[Any]:
     if hasattr(page, "get_drawings"):
         return list(page.get_drawings())
@@ -929,6 +940,7 @@ def inspect_pages(
                         "quality": quality,
                         "orientation": orientation,
                         "page_size": _format_page_size(page_rect, pt=pt),
+                        "text": _get_page_text_status(page),
                     }
                 )
     except (OSError, RuntimeError, ValueError) as exc:
@@ -952,6 +964,7 @@ def format_page_info_report(
         "Quality",
         "Orientation",
         "PageSize",
+        "Text",
     ]
     table_rows = []
     for row in rows:
@@ -970,6 +983,7 @@ def format_page_info_report(
                 row.get("quality", "-"),
                 row["orientation"],
                 row["page_size"],
+                row.get("text", "-"),
             ]
         )
 
@@ -979,6 +993,8 @@ def format_page_info_report(
             widths[idx] = max(widths[idx], len(value))
 
     if table:
+        if compact:
+            widths[-1] = max(widths[-1], len("hidden"))
         border = "+{}+".format("+".join("-" * (width + 2) for width in widths))
 
         def format_row(row: Sequence[str]) -> str:

@@ -110,6 +110,15 @@ class FakePage:
     def get_images(self, full=True):
         return list(self.images)
 
+    def get_texttrace(self):
+        return [
+            {
+                "type": 0,
+                "opacity": 1,
+                "chars": [(ord(char),) for char in self.get_text()],
+            }
+        ]
+
     def get_text(self, output="text"):
         assert output == "text"
         return self.text
@@ -1996,6 +2005,7 @@ def test_inspect_pages_classifies_raster_and_formats_metadata(fake_fitz):
             "quality": "-",
             "orientation": "portrait",
             "page_size": "a4",
+            "text": "-",
         }
     ]
 
@@ -2126,8 +2136,54 @@ def test_inspect_pages_uses_visible_bbox_and_reused_xref_for_multi_raster(
             "quality": "-",
             "orientation": "portrait",
             "page_size": "a4",
+            "text": "-",
         }
     ]
+
+
+@pytest.mark.parametrize(
+    ("visible", "hidden", "opacity", "expected"),
+    [
+        ("caption", "", 1, "text"),
+        ("", "searchable", 1, "hidden"),
+        ("caption", "searchable", 1, "mixed"),
+        ("", "", 1, "-"),
+        ("   ", "", 1, "-"),
+        ("searchable", "", 0, "hidden"),
+    ],
+)
+def test_inspect_pages_reports_text_status(
+    tmp_path, monkeypatch, visible, hidden, opacity, expected
+):
+    pymupdf = pytest.importorskip("pymupdf")
+    path = tmp_path / "scan.pdf"
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        pixmap = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 2, 2), 0)
+        pixmap.clear_with(255)
+        page.insert_image(page.rect, pixmap=pixmap)
+        if visible:
+            page.insert_text((40, 40), visible, fill_opacity=opacity)
+        if hidden:
+            page.insert_text((40, 60), hidden, render_mode=3)
+        doc.save(path)
+
+    monkeypatch.setattr(pdf.os.path, "exists", lambda name: Path(name).exists())
+    rows = pdf.inspect_pages(str(path))
+
+    assert rows[0]["text"] == expected
+    for table in (False, True):
+        for compact in (False, True):
+            report = pdf.format_page_info_report(
+                rows, table=table, compact=compact
+            )
+            lines = report.splitlines()
+            row = lines[-2] if table else lines[-1]
+            cell = row.split("|")[-2].strip() if table else row.split()[-1]
+            assert cell == expected
+            if not compact:
+                header = lines[1] if table else lines[0]
+                assert "Text" in header
 
 
 def test_command_pdf_info_prints_report(monkeypatch, capsys):
@@ -2437,8 +2493,8 @@ def test_command_pdf_info_compact_prints_reports_without_paths_or_blank_lines(
     )
 
     assert capsys.readouterr().out == (
-        "03/12  empty  -  -  -  portrait  a4\n"
-        "03/12  empty  -  -  -  portrait  a4\n"
+        "03/12  empty  -  -  -  portrait  a4  -\n"
+        "03/12  empty  -  -  -  portrait  a4  -\n"
     )
 
 
@@ -2467,8 +2523,8 @@ def test_command_pdf_info_compact_uses_one_page_width_for_all_files(
     )
 
     assert capsys.readouterr().out == (
-        "003/003  empty  -  -  -  portrait  a4\n"
-        "003/120  empty  -  -  -  portrait  a4\n"
+        "003/003  empty  -  -  -  portrait  a4  -\n"
+        "003/120  empty  -  -  -  portrait  a4  -\n"
     )
 
 
