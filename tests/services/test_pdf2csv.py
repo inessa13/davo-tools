@@ -1,3 +1,4 @@
+import fitz
 import pytest
 
 from davo import cli, errors
@@ -41,7 +42,6 @@ REVOLUT = [
 
 
 def write_statement(path, pages):
-    fitz = pytest.importorskip("fitz")
     with fitz.open() as document:
         for blocks in pages:
             page = document.new_page()

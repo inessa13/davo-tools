@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = "==3.11.*"
 
 [[package]]
@@ -272,6 +272,7 @@ lint = [
     { name = "ruff" },
 ]
 test = [
+    { name = "pymupdf" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-mock" },
@@ -296,6 +297,7 @@ requires-dist = [
     { name = "pymediainfo", specifier = "==7.0.1" },
     { name = "pymupdf", marker = "extra == 'bank-pdf'", specifier = "==1.28.0" },
     { name = "pymupdf", marker = "extra == 'full'", specifier = "==1.28.0" },
+    { name = "pymupdf", marker = "extra == 'test'", specifier = "==1.28.0" },
     { name = "pyotp", specifier = "==2.10.0" },
     { name = "pytest", marker = "extra == 'test'", specifier = "==9.1.1" },
     { name = "pytest-cov", marker = "extra == 'test'", specifier = "==7.1.0" },

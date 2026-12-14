@@ -9,8 +9,8 @@ date: 2026-12-14
 
 `davo pa pdf2csv INPUT.pdf -o OUTPUT.csv` reads one text-based statement.
 Identify Sber, T-Bank, Ozon Bank or Revolut from the supported template.
-Distinguish the shared Russian T-Bank/Ozon title using the account and table
-layout. Delegate to the existing bank command with its normal configuration,
+Distinguish the shared Russian T-Bank/Ozon title using the account fields.
+Delegate table parsing to the existing bank command with its configuration,
 CSV schema and reconciliation checks. Print the bank key (`sber`, `tbank`,
 `ozon` or `revolut`) on success. Return a nonzero exit status with a useful
 error on stderr for unreadable, unrecognised, ambiguous or invalid statements.
