@@ -1719,7 +1719,6 @@ def test_init_parser_pdf_accepts_positional_inputs_and_options(
         "delete",
         "split",
         "clean",
-        "compress",
         "extract",
         "scale",
     ],
@@ -2907,14 +2906,22 @@ def test_command_pdf_compress_rebuilds_by_default(monkeypatch):
     ]
 
 
-@pytest.mark.parametrize("recursive", [False, True])
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        ([], ["explicit.pdf"]),
+        (["-r"], ["explicit.pdf", "scans/a.PDF", "scans/sub/b.pdf"]),
+        (["explicit.pdf", "scans", "."], ["explicit.pdf", "scans/a.PDF"]),
+        (["-r", "scans", "scans/a.PDF"], ["scans/a.PDF", "scans/sub/b.pdf"]),
+    ],
+)
 def test_pdf_compress_cli_expands_directories_and_mirrors_paths(
-    tmp_path, monkeypatch, recursive
+    tmp_path, monkeypatch, arguments, expected
 ):
     monkeypatch.chdir(tmp_path)
     for name in (
         "scans/a.PDF", "scans/sub/b.pdf", "scans/ignore.txt",
-        "davo_pdf_compress/old.pdf", "explicit.pdf",
+        "davo_pdf_compress/old.pdf", "explicit.pdf", "notes.txt",
     ):
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -2929,20 +2936,28 @@ def test_pdf_compress_cli_expands_directories_and_mirrors_paths(
     )
     parser = argparse.ArgumentParser()
     photo_cli.init_parser_pdf(parser)
-    flags = ["-r"] if recursive else []
-    args = parser.parse_args(
-        ["compress", "-D", "-W", *flags, "explicit.pdf", "scans", "."]
-    )
+    args = parser.parse_args(["compress", "-D", "-W", *arguments])
     args.func(args)
 
-    expected = ["explicit.pdf", "scans/a.PDF"]
-    if recursive:
-        expected.append("scans/sub/b.pdf")
-    assert [source for source, _, _ in calls] == expected
+    assert [str(Path(source)) for source, _, _ in calls] == expected
     for source, target, options in calls:
-        assert target == f"davo_pdf_compress/{source}"
+        assert target == f"davo_pdf_compress/{Path(source)}"
         assert options["rewrite"]
         assert options["separate_dir"]
+
+
+def test_pdf_compress_cli_requires_explicit_input_for_out(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    Path("only.pdf").touch()
+    parser = argparse.ArgumentParser()
+    photo_cli.init_parser_pdf(parser)
+    args = parser.parse_args(["compress", "-o", "out.pdf"])
+
+    with pytest.raises(helpers.errors.UserError, match="-o requires"):
+        args.func(args)
+    assert not Path("out.pdf").exists()
 
 
 @pytest.mark.parametrize(

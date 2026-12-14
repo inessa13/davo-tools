@@ -210,6 +210,20 @@ with `-W/--rewrite`; an explicit `-o/--out` or custom image pattern is never
 overwritten.  Use `-R/--rename-processed` to mark sources after success.
 See [docs/file-safety.md](docs/file-safety.md) for the full contract.
 
+## PDF compression
+
+`davo pdf compress` scans the current directory for PDFs. Use `-r` to
+include subdirectories, or pass files and directories to select the inputs.
+`-D/--separate-dir` preserves relative paths and filenames under
+`./davo_pdf_compress/`. To choose a single output with `-o`, pass one input
+file and omit `-D`.
+
+```bash
+davo pdf compress
+davo pdf compress -D -r
+davo pdf compress -o small.pdf scan.pdf
+```
+
 ## Image conversion
 
 `davo im convert` writes derived copies beside their sources. The default
@@ -343,14 +357,17 @@ davo vid info --meta movie.mp4
 
 ## Video compression
 
-`davo vid compress` writes H.264-compressed copies beside the input videos.
-It accepts files or directories; use `-r` to scan directories recursively.
+`davo vid compress` scans the current directory for videos and writes
+H.264-compressed copies beside them. Use `-r` to include subdirectories,
+or pass files and directories to select the inputs.
 
 ```bash
 davo vid compress movie.mov
 davo vid compress first.mp4 second.mkv --crf 20
-davo vid compress -r .
+davo vid compress
+davo vid compress -r
 davo vid compress --mp4 movie.mov
+davo vid compress -D --mp4 clips/a.mov
 davo vid compress -R movie.mov
 davo vid compress -0 movie.mov
 davo vid compress -W movie.mov
@@ -358,6 +375,12 @@ davo vid compress -H 720 movie.mov
 ```
 
 The default output is `<stem>_compressed<extension>` (`.mp4` with `--mp4`).
+`-D/--separate-dir` mirrors paths under `./davo_vid_compress/` and keeps the
+source stem. For example, `-D --mp4 clips/a.mov` writes
+`davo_vid_compress/clips/a.mp4`. This mode skips its output directory and
+sources outside the current directory. If several inputs map to one output,
+the first takes that path, even with `-W`. Use `-0` to preview the paths.
+
 Use `-H/--height` to limit the output height from 144 to 2160 pixels (for
 example, `-H 240`, `-H 360`, or `-H 720`). The width is calculated
 automatically without changing the aspect ratio; videos already shorter than

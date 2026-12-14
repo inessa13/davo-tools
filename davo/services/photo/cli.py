@@ -65,6 +65,16 @@ def _video_compress_height(value):
     return height // 2 * 2
 
 
+def _add_compress_inputs(command, dest):
+    command.add_argument(
+        dest,
+        metavar="INPUT",
+        nargs="*",
+        default=["."],
+        help="input files or directories (default: current directory)",
+    )
+
+
 def init_parser(parser=None, subparsers=None, commands=()):
     if parser is None:
         parser = argparse.ArgumentParser()
@@ -851,6 +861,12 @@ def init_parser_clips(parser=None, subparsers=None):
         help="write compressed files as .mp4",
     )
     cmd.add_argument(
+        "-D",
+        "--separate-dir",
+        action="store_true",
+        help="mirror original filenames under ./davo_vid_compress/",
+    )
+    cmd.add_argument(
         "-R",
         "--rename-processed",
         action="store_true",
@@ -871,13 +887,14 @@ def init_parser_clips(parser=None, subparsers=None):
     cmd.add_argument(
         "-r", "--recursive", action="store_true", help="recursive scan"
     )
-    cmd.add_argument("inputs", metavar="INPUT", nargs="+")
+    _add_compress_inputs(cmd, "inputs")
     cmd.set_defaults(
         func=lambda namespace: helpers.command_clips_compress(
             inputs=namespace.inputs,
             crf=namespace.crf,
             height=namespace.height,
             mp4=namespace.mp4,
+            separate_dir=namespace.separate_dir,
             rename_processed=namespace.rename_processed,
             dry_run=namespace.dry_run,
             rewrite=namespace.rewrite,
@@ -1084,9 +1101,16 @@ def init_parser_pdf(
             parents=write_parents,
             help="pdf: compress embedded images (PyMuPDF)",
         )
-        cmd.add_argument("-o", "--out", action="store")
+        cmd.add_argument(
+            "-o",
+            "--out",
+            help="output for one explicit input file (incompatible with -D)",
+        )
         add_rename_processed(cmd)
-        add_input_argument(cmd, multiple=True)
+        if legacy:
+            add_input_argument(cmd, multiple=True)
+        else:
+            _add_compress_inputs(cmd, "inf")
         cmd.add_argument(
             "-D", "--separate-dir", action="store_true",
             help="mirror outputs under ./davo_pdf_compress/",

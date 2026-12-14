@@ -404,6 +404,46 @@ def _clips_compress_inputs(inputs, recursive=False):
     return files
 
 
+def _clips_compress_paths(sources, mp4, separate_dir):
+    """Pair each selected video with its output, in input order."""
+    if not separate_dir:
+        for source in sources:
+            stem, extension = os.path.splitext(source)
+            yield source, f"{stem}_compressed{'.mp4' if mp4 else extension}"
+        return
+
+    cwd = os.getcwd()
+    output_root = davo.utils.path.command_output_dir("vid", "compress", cwd)
+    real_root = os.path.realpath(output_root)
+    claimed = set()
+    for source in sources:
+        real_source = os.path.realpath(source)
+        if (
+            davo.utils.path.is_under(source, output_root)
+            or davo.utils.path.is_under(real_source, real_root)
+        ):
+            continue
+        output = davo.utils.path.mirrored_under(source, output_root, cwd)
+        if output is None or not davo.utils.path.is_under(real_source, cwd):
+            logger.warning("source outside cwd, skipped: %s", source)
+            continue
+        if mp4:
+            output = os.path.splitext(output)[0] + ".mp4"
+        key = os.path.normcase(os.path.realpath(output))
+        if not davo.utils.path.is_under(key, real_root):
+            logger.warning(
+                "output outside separate directory, skipped: %s", output
+            )
+            continue
+        if key in claimed:
+            logger.warning(
+                "%s: output already selected, skipped: %s", source, output
+            )
+            continue
+        claimed.add(key)
+        yield source, output
+
+
 def command_clips_compress(
     inputs: list[str],
     crf: int = 23,
@@ -413,12 +453,16 @@ def command_clips_compress(
     rewrite: bool = False,
     recursive: bool = False,
     rename_processed: bool = False,
+    *,
+    separate_dir: bool = False,
 ):
     """Compress selected videos, continuing after individual failures."""
     successful_sizes = []
-    for input_file in _clips_compress_inputs(inputs, recursive=recursive):
+    sources = _clips_compress_inputs(inputs, recursive=recursive)
+    for input_file, output_file in _clips_compress_paths(
+        sources, mp4, separate_dir
+    ):
         stem, extension = os.path.splitext(input_file)
-        output_file = f"{stem}_compressed{'.mp4' if mp4 else extension}"
         processed_file = f"{stem}_processed{extension}"
         if rename_processed and (
             stem.endswith("_processed")
@@ -436,6 +480,13 @@ def command_clips_compress(
         if os.path.exists(output_file) and not rewrite:
             logger.info("%s: exists", input_file)
             continue
+
+        if separate_dir and not dry_run:
+            try:
+                os.makedirs(os.path.dirname(output_file), exist_ok=True)
+            except OSError as exc:
+                logger.error("%s: failed: %s", input_file, exc)
+                continue
 
         command = clients.run_ffmpeg(
             input_file,
