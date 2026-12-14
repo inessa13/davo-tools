@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = "==3.11.*"
 
 [[package]]
@@ -250,6 +250,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+bank-pdf = [
+    { name = "pymupdf" },
+]
 full = [
     { name = "onnxruntime" },
     { name = "pykeepass" },
@@ -291,6 +294,7 @@ requires-dist = [
     { name = "pykeepass", marker = "extra == 'keepass'", specifier = "==4.1.1.post1" },
     { name = "pylint", marker = "extra == 'lint'", specifier = "==4.0.6" },
     { name = "pymediainfo", specifier = "==7.0.1" },
+    { name = "pymupdf", marker = "extra == 'bank-pdf'", specifier = "==1.28.0" },
     { name = "pymupdf", marker = "extra == 'full'", specifier = "==1.28.0" },
     { name = "pyotp", specifier = "==2.10.0" },
     { name = "pytest", marker = "extra == 'test'", specifier = "==9.1.1" },
@@ -304,7 +308,7 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'lint'", specifier = "==0.16.0" },
     { name = "scikit-image", specifier = "==0.26.0" },
 ]
-provides-extras = ["test", "lint", "images", "keepass", "full"]
+provides-extras = ["bank-pdf", "test", "lint", "images", "keepass", "full"]
 
 [[package]]
 name = "dill"

@@ -208,6 +208,12 @@ def init_parser():
 
     cmd = subparsers.add_parser("pa", help="personal accounting tools")
     pa_subparsers = cmd.add_subparsers(title="list of commands")
+    pdf2csv = pa_subparsers.add_parser(
+        "pdf2csv", help="detect and convert one bank PDF, printing its bank"
+    )
+    pdf2csv.add_argument("path", metavar="INPUT.pdf")
+    pdf2csv.add_argument("-o", "--out", required=True, dest="out_path")
+    pdf2csv.set_defaults(func=_run_pdf2csv)
     sber2csv = pa_subparsers.add_parser(
         "sber2csv", help="convert Sberbank PDF statements to expense CSV"
     )
@@ -386,6 +392,13 @@ def _run_fns_extract(namespace):
     except errors.UserError as exc:
         logger.error(exc)
         raise SystemExit(1) from exc
+
+
+def _run_pdf2csv(namespace):
+    try:
+        print(services.pa.command_pdf2csv(namespace.path, namespace.out_path))
+    except errors.UserError as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 def _run_sber2csv(namespace):

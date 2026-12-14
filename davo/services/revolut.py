@@ -107,7 +107,8 @@ def _normalise_space(value):
     return " ".join(value.replace("\u00a0", " ").split())
 
 
-def _language(text):
+def statement_languages(text):
+    """Return the supported Revolut templates identified by their headings."""
     normalised = _normalise_space(text).casefold()
     matches = []
     for language, labels in _LANGUAGES.items():
@@ -118,6 +119,11 @@ def _language(text):
         )
         if all(item.casefold() in normalised for item in required):
             matches.append(language)
+    return matches
+
+
+def _language(text):
+    matches = statement_languages(text)
     if len(matches) != 1:
         raise errors.UserError("Not a supported Revolut statement template")
     return matches[0]

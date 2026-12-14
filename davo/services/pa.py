@@ -1,7 +1,9 @@
 """Personal-accounting commands."""
 
 import csv
+import os
 import re
+import tempfile
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -12,6 +14,13 @@ from . import pa_common, revolut
 
 _DATE_RE = re.compile(r"^\d{2}\.\d{2}\.\d{4}$")
 _TIME_RE = re.compile(r"^\d{2}:\d{2}$")
+_SBER_CARD_TITLES = (
+    "Выписка по платёжному счёту",
+    "Выписка по счёту дебетовой карты",
+    "Выписка по счёту кредитной карты",
+)
+_SBER_ACCOUNT_TITLE = "Выписка по счёту"
+_MOVEMENT_TITLE = "Справка о движении средств"
 _AMOUNT_RE = re.compile(r"[+-]?(?:\d{1,3}(?:[ \u00a0]\d{3})*|\d+),\d{2}")
 _FOOTER_MARKERS = (
     "дата формирования документа",
@@ -350,15 +359,8 @@ def _parse_statement(path, rules, original_comment=True):
         ) from exc
     with document:
         first_text = document[0].get_text()
-        card = any(
-            title in first_text
-            for title in (
-                "Выписка по платёжному счёту",
-                "Выписка по счёту дебетовой карты",
-                "Выписка по счёту кредитной карты",
-            )
-        )
-        account = "Выписка по счёту" in first_text and not card
+        card = any(title in first_text for title in _SBER_CARD_TITLES)
+        account = _SBER_ACCOUNT_TITLE in first_text and not card
         if not card and not account:
             raise errors.UserError(
                 "Not a supported Sber statement: {}".format(path)
@@ -531,7 +533,7 @@ def _parse_tbank_statement(path, rules, original_comment=False):
         ) from exc
     with document:
         first_text = document[0].get_text()
-        russian = "Справка о движении средств" in first_text
+        russian = _MOVEMENT_TITLE in first_text
         english = "Bank Statement" in first_text and "TBANK" in first_text
         if not russian and not english:
             raise errors.UserError(
@@ -704,7 +706,7 @@ def _parse_ozon_statement(path, rules, original_comment=False):
             text = page.get_text()
             if (
                 "Operations Statement" in text
-                or "Справка о движении средств" in text
+                or _MOVEMENT_TITLE in text
             ):
                 if active_account is not None:
                     raise errors.UserError("Missing totals in Ozon statement")
@@ -911,3 +913,71 @@ def command_ozon2csv(  # pylint: disable=too-many-positional-arguments
 
 
 command_revo2csv = revolut.command
+
+
+def _is_ozon_header(text):
+    return "Operations Statement" in text or (
+        _MOVEMENT_TITLE in text and _OZON_ACCOUNT_RE.search(text)
+    )
+
+
+def _detect_bank(document):
+    if document.needs_pass:
+        raise errors.UserError("The PDF is password protected")
+    if not document.is_pdf or not document.page_count:
+        raise errors.UserError("Expected a non-empty PDF statement")
+    page = document[0]
+    text = page.get_text()
+    words = " ".join(word[4] for word in page.get_text("words", sort=True))
+    matches = []
+    sber_titles = (*_SBER_CARD_TITLES, _SBER_ACCOUNT_TITLE)
+    if any(title in text for title in sber_titles):
+        matches.append("sber")
+    if ("Bank Statement" in text and "TBANK" in text) or (
+        _MOVEMENT_TITLE in text and _TBANK_ACCOUNT_RE.search(text)
+    ):
+        matches.append("tbank")
+    if revolut.statement_languages(f"{text}\n{words}"):
+        matches.append("revolut")
+    if _is_ozon_header(text) or (
+        not matches and any(
+            _is_ozon_header(document[i].get_text())
+            for i in range(1, len(document))
+        )
+    ):
+        matches.append("ozon")
+    if len(matches) != 1:
+        raise errors.UserError("Unknown or ambiguous bank statement template")
+    return matches[0]
+
+
+def command_pdf2csv(path, out_path):
+    """Convert one detected bank statement and return its bank key."""
+    try:
+        import fitz  # pylint: disable=import-outside-toplevel
+    except ImportError as exc:
+        raise errors.UserError("PyMuPDF is required for bank PDFs") from exc
+
+    source, target = Path(path), Path(out_path)
+    if not source.is_file() or source.suffix.lower() != ".pdf":
+        raise errors.UserError("Expected one PDF file")
+    if target.exists():
+        raise errors.UserError(f"Output already exists: {target}")
+    converters = {
+        "sber": command_sber2csv,
+        "tbank": command_tbank2csv,
+        "ozon": command_ozon2csv,
+        "revolut": command_revo2csv,
+    }
+    try:
+        with fitz.open(source) as document:
+            bank = _detect_bank(document)
+        with tempfile.TemporaryDirectory(dir=target.parent) as staging:
+            converted = Path(staging) / "statement.csv"
+            converters[bank]([source], out_path=converted)
+            os.link(converted, target)
+    except errors.UserError:
+        raise
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise errors.UserError(f"Cannot convert PDF: {exc}") from exc
+    return bank
