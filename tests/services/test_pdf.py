@@ -197,7 +197,7 @@ def fake_paths(monkeypatch):
     input_paths = {
         "/a.pdf",
         "/a.txt",
-        "/a_1.pdf",
+        "/a_001.pdf",
         "/b.pdf",
         "/docs/merged.pdf",
         "/landscape.pdf",
@@ -278,27 +278,22 @@ def test_rotate_pages_raises_without_rotation_api(fake_fitz):
         pdf.rotate_pages("/a.pdf", "/out.pdf", direction="right")
 
 
-def test_rotate_pages_inplace_uses_temp_file(monkeypatch, fake_fitz):
-    replaced = []
-    closed = []
-    monkeypatch.setattr(
-        pdf.tempfile,
-        "mkstemp",
-        lambda suffix: (42, "/tmp/rot.pdf"),
-    )
-    monkeypatch.setattr(pdf.os, "close", lambda fd: closed.append(fd))
-    monkeypatch.setattr(
-        pdf.os,
-        "replace",
-        lambda src, dst: replaced.append((src, dst)),
-    )
+def test_rotate_pages_marks_source_after_saving(mocker, fake_fitz):
+    source = fake_fitz["/a.pdf"] = FakeDoc(page_count=1)
 
-    status = pdf.rotate_pages("/a.pdf", None, direction="right", inplace=True)
+    def link_after_save(_input, _marker):
+        assert source.saved == [("/a_rotated.pdf", {})]
+
+    link = mocker.patch.object(pdf.os, "link", side_effect=link_after_save)
+    unlink = mocker.patch.object(pdf.os, "unlink")
+
+    status = pdf.rotate_pages(
+        "/a.pdf", None, direction="right", rename_processed=True
+    )
 
     assert status is True
-    assert closed == [42]
-    assert replaced == [("/tmp/rot.pdf", "/a.pdf")]
-    assert fake_fitz["/a.pdf"].saved == [("/tmp/rot.pdf", {})]
+    link.assert_called_once_with("/a.pdf", "/a_processed.pdf")
+    unlink.assert_called_once_with("/a.pdf")
 
 
 def test_delete_pages_uses_one_based_and_descending(fake_fitz):
@@ -326,8 +321,8 @@ def test_split_pages_overwrites_collision_with_warning(
     )
 
     assert status is True
-    assert "overwriting existing output file: /a_1.pdf" in caplog.text
-    assert "overwriting existing output file: /a_2.pdf" in caplog.text
+    assert "overwriting existing output file: /a_split_001.pdf" in caplog.text
+    assert "overwriting existing output file: /a_split_002.pdf" in caplog.text
 
 
 def test_clean_file_uses_default_output_and_save_options(fake_fitz):
@@ -374,51 +369,57 @@ def test_rewrite_flag_never_allows_overwriting_input(fake_fitz, caplog):
     assert fake_fitz["/a.pdf"].saved == []
 
 
-def test_existing_output_requires_rewrite_flag(
-    monkeypatch, fake_fitz, caplog
+@pytest.mark.parametrize("output_path", [None, "/a_cleaned.pdf"])
+def test_existing_output_can_be_rewritten_only_if_automatic(
+    monkeypatch, fake_fitz, caplog, output_path
 ):
     monkeypatch.setattr(
         pdf.os.path,
         "exists",
-        lambda path: path in {"/a.pdf", "/out.pdf"},
+        lambda path: path in {"/a.pdf", "/a_cleaned.pdf"},
     )
     fake_fitz["/a.pdf"] = FakeDoc(page_count=1)
 
-    status = pdf.clean_file("/a.pdf", "/out.pdf")
+    status = pdf.clean_file("/a.pdf", output_path)
 
     assert status is False
-    assert "use -W/--rewrite to overwrite" in caplog.text
+    assert "output files already exist" in caplog.text
     assert fake_fitz["/a.pdf"].saved == []
 
-    status = pdf.clean_file("/a.pdf", "/out.pdf", rewrite=True)
+    status = pdf.clean_file("/a.pdf", output_path, rewrite=True)
+
+    if output_path is not None:
+        assert status is False
+        assert fake_fitz["/a.pdf"].saved == []
+        return
 
     assert status is True
-    assert "overwriting existing output file: /out.pdf" in caplog.text
+    assert "overwriting existing output file: /a_cleaned.pdf" in caplog.text
     assert fake_fitz["/a.pdf"].saved == [
-        ("/out.pdf", {"garbage": 3, "deflate": True, "clean": True})
+        ("/a_cleaned.pdf", {"garbage": 3, "deflate": True, "clean": True})
     ]
 
 
 def test_merge_refuses_automatic_output_that_is_an_input(fake_fitz, caplog):
-    fake_fitz["/docs/merged.pdf"] = FakeDoc(page_count=1)
-
-    status = pdf.merge_files(["/docs/merged.pdf"], None)
+    status = pdf.merge_files(["/a.pdf", "/a_merged.pdf"], None)
 
     assert status is False
-    assert "refusing to overwrite input file" in caplog.text
+    assert "refusing to overwrite input file: /a_merged.pdf" in caplog.text
+    assert fake_fitz["__created__"] == []
 
 
 def test_split_refuses_computed_target_that_is_input(fake_fitz, caplog):
-    fake_fitz["/a_1.pdf"] = FakeDoc(page_count=2)
+    fake_fitz["/a_001.pdf"] = FakeDoc(page_count=2)
 
     status = pdf.split_pages(
-        "/a_1.pdf",
+        "/a_001.pdf",
         "/a.pdf",
         pages=[1],
     )
 
     assert status is False
-    assert "refusing to overwrite input file: /a_1.pdf" in caplog.text
+    assert "refusing to overwrite input file: /a_001.pdf" in caplog.text
+    assert fake_fitz["__created__"] == []
 
 
 def test_output_guard_recognizes_relative_and_absolute_input(
@@ -1446,9 +1447,9 @@ def test_extract_images_uses_default_prefix_and_global_counter(
 
     assert status is True
     assert written == [
-        (b"img-11", "png", "/a_001.jpg", "jpg"),
-        (b"img-12", "jpg", "/a_002.jpg", "jpg"),
-        (b"img-31", "png", "/a_003.jpg", "jpg"),
+        (b"img-11", "png", "/a_extracted_001.jpg", "jpg"),
+        (b"img-12", "jpg", "/a_extracted_002.jpg", "jpg"),
+        (b"img-31", "png", "/a_extracted_003.jpg", "jpg"),
     ]
 
 
@@ -1534,7 +1535,7 @@ def test_extract_images_overwrites_collision_with_warning(
     monkeypatch.setattr(
         pdf.os.path,
         "exists",
-        lambda path: path in {"/a.pdf", "/a_001.jpg"},
+        lambda path: path in {"/a.pdf", "/a_extracted_001.jpg"},
     )
     fake_fitz["/a.pdf"] = FakeDoc(
         page_count=1,
@@ -1557,7 +1558,9 @@ def test_extract_images_overwrites_collision_with_warning(
 
     assert status is True
     assert written
-    assert "overwriting existing output file: /a_001.jpg" in caplog.text
+    assert "overwriting existing output file: /a_extracted_001.jpg" in (
+        caplog.text
+    )
 
 
 def test_extract_images_whole_page_mode_renders_selected_pages(
@@ -1598,8 +1601,8 @@ def test_extract_images_whole_page_mode_renders_selected_pages(
 
     assert status is True
     assert written == [
-        (b"page-2", "png", "/a_001.png", "png"),
-        (b"page-1", "png", "/a_002.png", "png"),
+        (b"page-2", "png", "/a_extracted_001.png", "png"),
+        (b"page-1", "png", "/a_extracted_002.png", "png"),
     ]
     assert fake_fitz["/a.pdf"].pages[1].pixmap_calls == [{"dpi": 300}]
     assert fake_fitz["/a.pdf"].pages[0].pixmap_calls == [{"dpi": 300}]
@@ -1903,7 +1906,7 @@ def test_command_pdf_merge_preserves_direct_paths_and_omitted_output(
         (
             ["body.pdf", "/documents/appendix.pdf"],
             None,
-            {"rewrite": False, "verbose": True},
+            {"rewrite": False, "rename_processed": False, "verbose": True},
         )
     ]
 
@@ -1930,7 +1933,11 @@ def test_command_pdf_clean_preserves_direct_paths_and_omitted_output(
     )
 
     assert calls == [
-        ("scan.pdf", None, {"rewrite": True, "verbose": True})
+        (
+            "scan.pdf",
+            None,
+            {"rewrite": True, "rename_processed": False, "verbose": True},
+        )
     ]
 
 
@@ -2791,6 +2798,7 @@ def test_command_pdf_scale_passes_paths_and_format(monkeypatch):
                 "pages": [2, 1],
                 "paper_format": "a5",
                 "rewrite": False,
+                "rename_processed": False,
                 "verbose": True,
             },
         )

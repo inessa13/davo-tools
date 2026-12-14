@@ -347,7 +347,7 @@ def test_clips_compress_does_not_report_total_for_one_success(
     assert "total:" not in caplog.text
 
 
-def test_clips_compress_replace_source_after_success(tmp_path, mocker):
+def test_clips_compress_marks_source_after_success(tmp_path, mocker):
     source = tmp_path / "movie.mov"
     source.write_bytes(b"a" * 100)
     mocker.patch.object(
@@ -360,13 +360,14 @@ def test_clips_compress_replace_source_after_success(tmp_path, mocker):
 
     mocker.patch.object(helpers.clients, "run_ffmpeg", side_effect=compress)
 
-    helpers.command_clips_compress([str(source)], replace_source=True)
+    helpers.command_clips_compress([str(source)], rename_processed=True)
 
-    assert source.read_bytes() == b"compressed"
-    assert not (tmp_path / "movie_compressed.mov").exists()
+    assert not source.exists()
+    assert (tmp_path / "movie_processed.mov").read_bytes() == b"a" * 100
+    assert (tmp_path / "movie_compressed.mov").read_bytes() == b"compressed"
 
 
-def test_clips_compress_replace_source_keeps_source_after_failure(
+def test_clips_compress_keeps_source_after_failure(
     tmp_path, mocker
 ):
     source = tmp_path / "movie.mov"
@@ -376,14 +377,18 @@ def test_clips_compress_replace_source_keeps_source_after_failure(
     )
     mocker.patch.object(helpers.clients, "run_ffmpeg", return_value=False)
 
-    helpers.command_clips_compress([str(source)], replace_source=True)
+    helpers.command_clips_compress([str(source)], rename_processed=True)
 
     assert source.read_bytes() == b"original"
+    assert not (tmp_path / "movie_processed.mov").exists()
+    assert not (tmp_path / "movie_compressed.mov").exists()
 
 
-def test_clips_compress_replace_source_mp4(tmp_path, mocker):
+def test_clips_compress_mp4_marks_original_with_source_extension(
+    tmp_path, mocker
+):
     source = tmp_path / "movie.mov"
-    target = tmp_path / "movie.mp4"
+    target = tmp_path / "movie_compressed.mp4"
     source.write_bytes(b"original")
     mocker.patch.object(
         helpers, "_clips_compress_inputs", return_value=[str(source)]
@@ -396,15 +401,15 @@ def test_clips_compress_replace_source_mp4(tmp_path, mocker):
     mocker.patch.object(helpers.clients, "run_ffmpeg", side_effect=compress)
 
     helpers.command_clips_compress(
-        [str(source)], mp4=True, replace_source=True
+        [str(source)], mp4=True, rename_processed=True
     )
 
     assert not source.exists()
+    assert (tmp_path / "movie_processed.mov").read_bytes() == b"original"
     assert target.read_bytes() == b"compressed"
-    assert not (tmp_path / "movie_compressed.mp4").exists()
 
 
-def test_clips_compress_replace_source_existing_mp4(tmp_path, mocker):
+def test_clips_compress_mp4_keeps_original_by_default(tmp_path, mocker):
     source = tmp_path / "movie.mp4"
     source.write_bytes(b"original")
     mocker.patch.object(
@@ -417,20 +422,18 @@ def test_clips_compress_replace_source_existing_mp4(tmp_path, mocker):
 
     mocker.patch.object(helpers.clients, "run_ffmpeg", side_effect=compress)
 
-    helpers.command_clips_compress(
-        [str(source)], mp4=True, replace_source=True
-    )
+    helpers.command_clips_compress([str(source)], mp4=True)
 
-    assert source.read_bytes() == b"compressed"
-    assert not (tmp_path / "movie_compressed.mp4").exists()
+    assert source.read_bytes() == b"original"
+    assert (tmp_path / "movie_compressed.mp4").read_bytes() == b"compressed"
 
 
-def test_clips_compress_replace_source_mp4_skips_existing_target(
+def test_clips_compress_refuses_existing_processed_target_with_rewrite(
     tmp_path, mocker, caplog
 ):
     caplog.set_level("ERROR")
     source = tmp_path / "movie.mov"
-    target = tmp_path / "movie.mp4"
+    target = tmp_path / "movie_processed.mov"
     source.write_bytes(b"original")
     target.write_bytes(b"keep")
     mocker.patch.object(
@@ -439,13 +442,14 @@ def test_clips_compress_replace_source_mp4_skips_existing_target(
     ffmpeg = mocker.patch.object(helpers.clients, "run_ffmpeg")
 
     helpers.command_clips_compress(
-        [str(source)], mp4=True, replace_source=True, rewrite=True
+        [str(source)], mp4=True, rename_processed=True, rewrite=True
     )
 
     ffmpeg.assert_not_called()
     assert source.read_bytes() == b"original"
     assert target.read_bytes() == b"keep"
-    assert "target exists" in caplog.text
+    assert not (tmp_path / "movie_compressed.mp4").exists()
+    assert "processed target unavailable" in caplog.text
 
 
 @pytest.mark.parametrize(

@@ -1389,7 +1389,9 @@ def _merge_probe_ranges(cross_axis):
 
 def _merge_gray(image):
     rgb = numpy.asarray(image.convert("RGB"))
-    return cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    # Limit correlation loss from fine texture after resizing a frame.
+    return cv2.GaussianBlur(gray, (3, 3), 0.65)
 
 
 def command_fingerprint_diff(
