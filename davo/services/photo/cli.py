@@ -35,6 +35,16 @@ def _output_format(value):
     return extension, encoder
 
 
+def _image_quality(value):
+    try:
+        quality = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("quality must be an integer") from exc
+    if not 0 <= quality <= 100:
+        raise argparse.ArgumentTypeError("quality must be from 0 to 100")
+    return quality
+
+
 def _form_dpi(value):
     try:
         dpi = int(value)
@@ -280,6 +290,13 @@ def init_parser(parser=None, subparsers=None, commands=()):
             metavar="EXT",
             help="set the output format and filename extension",
         )
+        cmd.add_argument(
+            "-q",
+            "--quality",
+            type=_image_quality,
+            metavar="0..100",
+            help="reencode with this quality (supported by JPEG and WebP)",
+        )
         cmd.add_argument("--skip-no-exif", action="store_true")
         cmd.add_argument("--drop-alpha", action="store_true")
         cmd.set_defaults(
@@ -294,6 +311,7 @@ def init_parser(parser=None, subparsers=None, commands=()):
                 width=namespace.width,
                 height=namespace.height,
                 output_format=namespace.format,
+                quality=namespace.quality,
                 skip_no_exif=namespace.skip_no_exif,
                 drop_alpha=namespace.drop_alpha,
                 separate_dir=namespace.separate_dir,

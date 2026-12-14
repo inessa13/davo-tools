@@ -331,6 +331,8 @@ def test_convert_cli_format(tmp_path, monkeypatch, options, output):
         ".WeBP",
         "--height",
         "30",
+        "--quality",
+        "65",
         *options,
         "photos/photo.png",
     ]
@@ -346,6 +348,31 @@ def test_convert_cli_format(tmp_path, monkeypatch, options, output):
         assert result.format == "WEBP"
         assert result.size == (40, 30)
         assert result.getpixel((0, 0))[3] == 128
+
+
+def test_convert_cli_quality_reencodes_same_format(tmp_path):
+    source = tmp_path / "photo.jpg"
+    reference = tmp_path / "reference.jpg"
+    with Image.new("RGB", (32, 24), "red") as image:
+        image.save(source, quality=95)
+        image.save(reference, quality=0)
+    source_data = source.read_bytes()
+    destination = tmp_path / "photo_converted.jpg"
+    parser = cli.init_parser()
+    arguments = ["im", "convert", "-q", "0", str(source)]
+
+    args = parser.parse_args([*arguments, "--dry-run"])
+    args.func(args)
+    assert not destination.exists()
+
+    args = parser.parse_args(arguments)
+    args.func(args)
+
+    with Image.open(destination) as result, Image.open(reference) as expected:
+        assert result.format == "JPEG"
+        assert result.size == (32, 24)
+        assert result.quantization == expected.quantization
+    assert source.read_bytes() == source_data
 
 
 @pytest.mark.parametrize(

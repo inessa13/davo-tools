@@ -614,6 +614,7 @@ def command_convert(
     width=None,
     height=None,
     output_format=None,
+    quality=None,
 ):
     """
     Convert command.
@@ -630,11 +631,13 @@ def command_convert(
     :param int width: maximum pixel width
     :param int height: maximum pixel height
     :param tuple output_format: filename extension and Pillow format identifier
+    :param int quality: optional encoder quality
     """
     is_default = replace is None
     if is_default:
         replace = _CONVERT_REPLACE_DEFAULT
     extension, encoder = output_format or (None, None)
+    reencode = any((thumbnail, width, height, encoder, quality is not None))
     index = 1
     converted = 0
     commit = not dry_run
@@ -709,13 +712,7 @@ def command_convert(
             continue
         davo.utils.path.ensure(file_path_new, commit=commit)
 
-        if (
-            thumbnail
-            or width
-            or height
-            or encoder
-            or not utils.is_ext_same(file_base, new_name)
-        ):
+        if reencode or not utils.is_ext_same(file_base, new_name):
             utils.image_convert(
                 path_source=file_path,
                 path_dest=file_path_new,
@@ -723,6 +720,7 @@ def command_convert(
                 width=width,
                 height=height,
                 encoder=encoder,
+                quality=quality,
                 save_exif=True,
                 save_mtime=True,
                 drop_alpha=drop_alpha,

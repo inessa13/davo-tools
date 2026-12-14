@@ -228,6 +228,7 @@ def image_convert(
     width=None,
     height=None,
     encoder=None,
+    quality=None,
 ):
     """
     Convert image with options (using PIL/pillow).
@@ -242,6 +243,7 @@ def image_convert(
     :param int width: maximum pixel width
     :param int height: maximum pixel height
     :param str encoder: explicit Pillow format identifier
+    :param int quality: optional encoder quality
     """
     image = image_load_pil(path_source)
     if not image:
@@ -273,6 +275,8 @@ def image_convert(
             image = image.resize(target_size, Image.Resampling.LANCZOS)
 
         save_options = {}
+        if quality is not None:
+            save_options["quality"] = quality
         if save_exif and (exif_ := source_image.info.get("exif")):
             save_options["exif"] = exif_
 

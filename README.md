@@ -230,8 +230,13 @@ format and replace the final filename extension, including with `-D` or `-P`.
 Extensions are case-insensitive and may start with a dot. Use `--drop-alpha`
 to save a transparent image as JPEG.
 
+Use `-q/--quality 0..100` to reencode with an explicit quality. JPEG and WebP
+use this setting. By default, conversions keep the encoder's default quality,
+and files that require no conversion are copied as-is.
+
 ```bash
 davo im convert photo.jpg
+davo im convert -q 65 photo.jpg
 davo im convert -0 photo.jpg
 davo im convert -W photo.jpg
 davo im convert -D photo.jpg

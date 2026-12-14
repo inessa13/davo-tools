@@ -574,6 +574,8 @@ def test_im_convert_cli_forwards_options(mocker):
             "1200",
             "--format",
             "webp",
+            "-q",
+            "65",
             "photo.jpg",
         ]
     )
@@ -591,11 +593,30 @@ def test_im_convert_cli_forwards_options(mocker):
         "width": 1200,
         "height": None,
         "output_format": (".webp", "WEBP"),
+        "quality": 65,
         "skip_no_exif": False,
         "drop_alpha": False,
         "separate_dir": True,
         "verbose": True,
     }
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [([], None), (["-q", "0"], 0), (["--quality", "100"], 100)],
+)
+def test_im_convert_cli_quality(options, expected):
+    namespace = cli.init_parser().parse_args(["im", "convert", *options])
+
+    assert namespace.quality == expected
+
+
+@pytest.mark.parametrize("value", ["-1", "101", "high"])
+def test_im_convert_cli_rejects_invalid_quality(value):
+    with pytest.raises(SystemExit) as exc:
+        cli.init_parser().parse_args(["im", "convert", "-q", value])
+
+    assert exc.value.code == 2
 
 
 def test_vid_compress_cli_forwards_options(mocker):
