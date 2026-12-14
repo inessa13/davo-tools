@@ -577,13 +577,14 @@ def test_im_convert_cli_forwards_options(mocker):
             "-q",
             "65",
             "photo.jpg",
+            "cover.png",
         ]
     )
 
     namespace.func(namespace)
 
     assert handler.call_args.kwargs == {
-        "root": "photo.jpg",
+        "root": ["photo.jpg", "cover.png"],
         "replace": None,
         "recursive": True,
         "rename_processed": False,

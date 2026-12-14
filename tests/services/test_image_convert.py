@@ -288,6 +288,144 @@ def test_command_convert_dry_run_does_not_log_sizes(tmp_path, caplog):
     assert not any(message.startswith("total:") for message in messages)
 
 
+def _run_convert(*arguments):
+    args = cli.init_parser().parse_args(["im", "convert", *arguments])
+    args.func(args)
+
+
+def test_convert_cli_two_explicit_files(tmp_path, monkeypatch, caplog):
+    monkeypatch.chdir(tmp_path)
+    for name in ("a.jpg", "b.png", "other.jpg"):
+        Image.new("RGB", (8, 8)).save(name)
+    caplog.set_level("INFO")
+
+    _run_convert("-f", "webp", "a.jpg", "b.png")
+
+    assert sorted(p.name for p in tmp_path.glob("*.webp")) == [
+        "a_converted.webp", "b_converted.webp"
+    ]
+    for path in tmp_path.glob("*.webp"):
+        with Image.open(path) as result:
+            assert result.format == "WEBP"
+    assert caplog.messages.count("converted: 2") == 1
+    assert sum(line.startswith("total:") for line in caplog.messages) == 1
+
+
+@pytest.mark.parametrize("recursive", [False, True])
+def test_convert_cli_defaults_to_cwd(tmp_path, monkeypatch, recursive):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "sub").mkdir()
+    for name in ("top.png", "sub/nested.png"):
+        Image.new("RGB", (8, 8)).save(name)
+
+    _run_convert(*(["-r"] if recursive else []))
+
+    assert (tmp_path / "top_converted.png").is_file()
+    assert (tmp_path / "sub/nested_converted.png").is_file() == recursive
+
+
+def test_convert_cli_numbers_unique_mixed_inputs(
+    tmp_path, monkeypatch, caplog
+):
+    monkeypatch.chdir(tmp_path)
+    album = tmp_path / "album"
+    album.mkdir()
+    for name, width in [("z.png", 3), ("a.png", 1), ("b.png", 2)]:
+        Image.new("RGB", (width, 8)).save(album / name)
+    arguments = [
+        "-D", "-R", "-P", "[CCC].webp", "-f", "webp",
+        "album/z.png", "album", "./album/a.png",
+    ]
+    caplog.set_level("INFO")
+
+    _run_convert("-0", *arguments)
+
+    output = tmp_path / "davo_im_convert"
+    assert not output.exists()
+    assert not list(album.glob("*_processed.png"))
+    expected = [("z", 3), ("a", 1), ("b", 2)]
+    for index, (stem, _) in enumerate(expected, 1):
+        target = f"davo_im_convert/album/{index:03}.webp"
+        assert any(
+            line.split() == [f"{stem}.png", target]
+            for line in caplog.messages
+        )
+
+    _run_convert(*arguments)
+
+    for index, (stem, width) in enumerate(expected, 1):
+        with Image.open(output / "album" / f"{index:03}.webp") as result:
+            assert result.size == (width, 8)
+        assert (album / f"{stem}_processed.png").is_file()
+        assert not (album / f"{stem}.png").exists()
+
+
+def test_convert_cli_skipped_files_do_not_block_later_numbers(
+    tmp_path, monkeypatch, caplog
+):
+    monkeypatch.chdir(tmp_path)
+    for name in ("a.png", "c.png"):
+        Image.new("RGB", (8, 8)).save(name)
+    (tmp_path / "b.png").write_bytes(b"invalid image")
+    first_output = tmp_path / "001.webp"
+    first_output.write_bytes(b"existing")
+    caplog.set_level("INFO")
+
+    _run_convert("-R", "-f", "webp", "-P", "[CCC].webp",
+                 "a.png", "b.png", "c.png")
+
+    assert first_output.read_bytes() == b"existing"
+    assert not (tmp_path / "002.webp").exists()
+    with Image.open(tmp_path / "003.webp") as result:
+        assert result.format == "WEBP"
+    assert (tmp_path / "a.png").exists()
+    assert (tmp_path / "b.png").exists()
+    assert (tmp_path / "c_processed.png").exists()
+    assert caplog.messages.count("converted: 1") == 1
+
+
+def test_convert_cli_keeps_first_output_with_rewrite(
+    tmp_path, monkeypatch, caplog
+):
+    monkeypatch.chdir(tmp_path)
+    Image.new("RGB", (10, 8)).save("same.png")
+    Image.new("RGB", (20, 8)).save("same.jpg")
+    arguments = ["-W", "-R", "-f", "webp", "same.png", "same.jpg"]
+    output = tmp_path / "same_converted.webp"
+
+    _run_convert("-0", *arguments)
+    assert not output.exists()
+    assert "output already selected" in caplog.text
+    caplog.clear()
+
+    _run_convert(*arguments)
+    with Image.open(output) as result:
+        assert result.size == (10, 8)
+    assert "output already selected" in caplog.text
+    assert (tmp_path / "same_processed.png").is_file()
+    assert (tmp_path / "same.jpg").is_file()
+
+
+@pytest.mark.parametrize("hard_link", [False, True])
+def test_convert_cli_rewrite_protects_batch_inputs(
+    tmp_path, monkeypatch, hard_link
+):
+    monkeypatch.chdir(tmp_path)
+    Image.new("RGB", (10, 8)).save("a.png")
+    target = tmp_path / "a_converted.png"
+    Image.new("RGB", (20, 8)).save(target)
+    original = target.read_bytes()
+    selected = target
+    if hard_link:
+        selected = tmp_path / "b.png"
+        selected.hardlink_to(target)
+
+    _run_convert("-W", "a.png", str(selected))
+
+    assert target.read_bytes() == original
+    assert selected.with_stem(f"{selected.stem}_converted").is_file()
+
+
 @pytest.mark.parametrize(
     ("source_size", "option", "limit", "expected"),
     [

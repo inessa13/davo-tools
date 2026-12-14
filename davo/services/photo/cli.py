@@ -65,7 +65,7 @@ def _video_compress_height(value):
     return height // 2 * 2
 
 
-def _add_compress_inputs(command, dest):
+def _add_batch_inputs(command, dest):
     command.add_argument(
         dest,
         metavar="INPUT",
@@ -249,9 +249,10 @@ def init_parser(parser=None, subparsers=None, commands=()):
     if not commands or "convert" in commands:
         cmd = subparsers.add_parser(
             "convert",
-            parents=[p_root, p_recursive, p_verbose, p_silent],
+            parents=[p_recursive, p_verbose, p_silent],
             help="convert images (PIL)",
         )
+        _add_batch_inputs(cmd, "inputs")
         cmd.add_argument("-P", "--replace-pattern")
         cmd.add_argument(
             "-R",
@@ -311,7 +312,7 @@ def init_parser(parser=None, subparsers=None, commands=()):
         cmd.add_argument("--drop-alpha", action="store_true")
         cmd.set_defaults(
             func=lambda namespace: helpers.command_convert(
-                root=namespace.path,
+                root=namespace.inputs,
                 replace=namespace.replace_pattern,
                 recursive=namespace.recursive,
                 rename_processed=namespace.rename_processed,
@@ -887,7 +888,7 @@ def init_parser_clips(parser=None, subparsers=None):
     cmd.add_argument(
         "-r", "--recursive", action="store_true", help="recursive scan"
     )
-    _add_compress_inputs(cmd, "inputs")
+    _add_batch_inputs(cmd, "inputs")
     cmd.set_defaults(
         func=lambda namespace: helpers.command_clips_compress(
             inputs=namespace.inputs,
@@ -1110,7 +1111,7 @@ def init_parser_pdf(
         if legacy:
             add_input_argument(cmd, multiple=True)
         else:
-            _add_compress_inputs(cmd, "inf")
+            _add_batch_inputs(cmd, "inf")
         cmd.add_argument(
             "-D", "--separate-dir", action="store_true",
             help="mirror outputs under ./davo_pdf_compress/",

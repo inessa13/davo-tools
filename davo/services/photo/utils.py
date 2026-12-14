@@ -244,10 +244,11 @@ def image_convert(
     :param int height: maximum pixel height
     :param str encoder: explicit Pillow format identifier
     :param int quality: optional encoder quality
+    :return: whether the image could be converted or previewed
     """
     image = image_load_pil(path_source)
     if not image:
-        return
+        return False
     source_image = image
 
     load_truncated_images = ImageFile.LOAD_TRUNCATED_IMAGES
@@ -298,6 +299,7 @@ def image_convert(
         image.close()
         if image is not source_image:
             source_image.close()
+    return True
 
 
 def int2frac(value):

@@ -649,6 +649,46 @@ def command_search_duplicates(root, md5, recursive, verbose):
 _CONVERT_REPLACE_DEFAULT = "[source]_converted.[Ext]"
 
 
+def _convert_path_keys(path):
+    """Recognize a path after a rename and existing files through aliases."""
+    keys = {os.path.normcase(os.path.realpath(path))}
+    try:
+        info = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return keys
+    keys.add((info.st_dev, info.st_ino))
+    return keys
+
+
+def _convert_inputs(root, recursive, output_root):
+    roots = [root] if isinstance(root, (str, os.PathLike)) else root
+    sources = []
+    source_keys = set()
+    real_output = os.path.realpath(output_root) if output_root else None
+    for path in roots:
+        for source in utils.iter_files(os.fspath(path), recursive, sort=True):
+            destination = source
+            if output_root:
+                if (
+                    davo.utils.path.is_under(source, output_root)
+                    or davo.utils.path.is_under(
+                        os.path.realpath(source), real_output
+                    )
+                ):
+                    continue
+                destination = davo.utils.path.mirrored_under(
+                    source, output_root
+                )
+                if destination is None:
+                    logger.warning("source outside cwd, skipped: %s", source)
+                    continue
+            keys = _convert_path_keys(source)
+            if source_keys.isdisjoint(keys):
+                sources.append((source, os.path.dirname(destination)))
+            source_keys.update(keys)
+    return sources, source_keys
+
+
 def command_convert(
     root,
     replace,
@@ -670,9 +710,9 @@ def command_convert(
     """
     Convert command.
 
-    :param str root:
+    :param root: one input path or a sequence of files and directories
     :param str replace: explicit replace pattern, or None for the default
-    :param boot recursive:
+    :param bool recursive:
     :param int thumbnail:
     :param bool skip_no_exif: skip files with no exif data
     :param bool drop_alpha: drop alpha channel
@@ -696,10 +736,10 @@ def command_convert(
     output_root = None
     if separate_dir:
         output_root = davo.utils.path.command_output_dir("im", "convert")
-    for file_path in utils.iter_files(root, recursive=recursive, sort=True):
-        if output_root and davo.utils.path.is_under(file_path, output_root):
-            continue
-        file_root, file_base = os.path.split(file_path)
+    sources, source_keys = _convert_inputs(root, recursive, output_root)
+    claimed = set()
+    for file_path, destination_dir in sources:
+        file_base = os.path.basename(file_path)
 
         exif = None
         if skip_no_exif:
@@ -707,44 +747,35 @@ def command_convert(
             if exif is None:
                 continue
 
-        if separate_dir:
-            mirrored = davo.utils.path.mirrored_under(file_path, output_root)
-            if mirrored is None:
-                logger.warning("source outside cwd, skipped: %s", file_path)
-                continue
-            if is_default:
-                new_name = file_base
-            else:
-                new_name = utils.replace_file_params(
-                    file_path, ".*", replace, index=index, exif_data=exif
-                )
-            if not new_name:
-                continue
-            file_path_new = os.path.join(os.path.dirname(mirrored), new_name)
+        if separate_dir and is_default:
+            new_name = file_base
         else:
             new_name = utils.replace_file_params(
                 file_path, ".*", replace, index=index, exif_data=exif
             )
             if not new_name:
                 continue
-            file_path_new = os.path.join(file_root, new_name)
-
+        index += 1
+        file_path_new = os.path.join(destination_dir, new_name)
         if extension:
             file_path_new = os.path.splitext(file_path_new)[0] + extension
         dest_rel = os.path.relpath(file_path_new)
 
-        if os.path.exists(file_path_new):
-            if not (is_default and rewrite):
-                logger.info("%-41s %s", file_base, dest_rel)
-                logger.warning("output exists, skipped: %s", file_path_new)
-                continue
-        if os.path.normcase(os.path.abspath(file_path)) == os.path.normcase(
-            os.path.abspath(file_path_new)
-        ):
-            logger.info("%-41s %s", file_base, dest_rel)
+        output_keys = _convert_path_keys(file_path_new)
+        if not claimed.isdisjoint(output_keys):
             logger.warning(
-                "output must differ from source, skipped: %s", file_path
+                "%s: output already selected, skipped: %s", file_path, dest_rel
             )
+            continue
+        claimed.update(output_keys)
+        if not source_keys.isdisjoint(output_keys):
+            logger.warning(
+                "%s: output matches an input, skipped: %s", file_path, dest_rel
+            )
+            continue
+        if os.path.exists(file_path_new) and not (is_default and rewrite):
+            logger.info("%-41s %s", file_base, dest_rel)
+            logger.warning("output exists, skipped: %s", file_path_new)
             continue
         processed_path = (
             os.path.splitext(file_path)[0]
@@ -754,7 +785,7 @@ def command_convert(
         if rename_processed and (
             os.path.exists(processed_path)
             or os.path.splitext(file_path)[0].endswith("_processed")
-            or processed_path == file_path_new
+            or not claimed.isdisjoint(_convert_path_keys(processed_path))
         ):
             logger.info("%-41s %s", file_base, dest_rel)
             logger.warning(
@@ -764,7 +795,7 @@ def command_convert(
         davo.utils.path.ensure(file_path_new, commit=commit)
 
         if reencode or not utils.is_ext_same(file_base, new_name):
-            utils.image_convert(
+            if not utils.image_convert(
                 path_source=file_path,
                 path_dest=file_path_new,
                 thumbnail=thumbnail,
@@ -776,38 +807,25 @@ def command_convert(
                 save_mtime=True,
                 drop_alpha=drop_alpha,
                 commit=commit,
-            )
-            if commit:
-                reduction = _record_convert_sizes(
-                    file_path, file_path_new, successful_sizes
-                )
-            else:
-                reduction = None
-            if commit and rename_processed:
-                os.link(file_path, processed_path)
-                os.unlink(file_path)
-            _log_convert_destination(
-                file_base, dest_rel, verbose=verbose, reduction=reduction
-            )
-            converted += 1
-            continue
-
-        if commit:
+            ):
+                continue
+        elif commit:
             shutil.copy2(file_path, file_path_new)
+
+        reduction = None
+        if commit:
             reduction = _record_convert_sizes(
                 file_path, file_path_new, successful_sizes
             )
-            if rename_processed:
+        if rename_processed:
+            claimed.update(_convert_path_keys(processed_path))
+            if commit:
                 os.link(file_path, processed_path)
                 os.unlink(file_path)
-        else:
-            reduction = None
         _log_convert_destination(
             file_base, dest_rel, verbose=verbose, reduction=reduction
         )
         converted += 1
-
-        index += 1
 
     if successful_sizes:
         source_size = sum(sizes[0] for sizes in successful_sizes)

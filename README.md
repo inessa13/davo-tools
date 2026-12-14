@@ -226,8 +226,15 @@ davo pdf compress -o small.pdf scan.pdf
 
 ## Image conversion
 
-`davo im convert` writes derived copies beside their sources. The default
-output is `<stem>_converted<extension>`. With `-D/--separate-dir` it writes
+`davo im convert` accepts any number of files and directories. With no
+arguments it scans the current directory. Use `-r` to include subdirectories.
+Inputs are processed in argument order, with each directory sorted by path.
+Each source is converted once. If two sources map to the same output, the
+first takes that path, including with `-W`. Counters such as `[CCC]` use
+the same sequence across all inputs. A skipped output keeps its number.
+
+By default, each copy is saved beside its source as
+`<stem>_converted<extension>`. With `-D/--separate-dir` the command writes
 `davo_im_convert/<relative-path-from-cwd>` using the original filename
 instead of a suffix. Execution is the default; use `-0/--dry-run` to report
 the plan without writing files. Existing automatic outputs are skipped unless
@@ -250,6 +257,7 @@ and files that require no conversion are copied as-is.
 
 ```bash
 davo im convert photo.jpg
+davo im convert -f webp a.jpg b.png
 davo im convert -q 65 photo.jpg
 davo im convert -0 photo.jpg
 davo im convert -W photo.jpg
