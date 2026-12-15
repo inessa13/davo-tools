@@ -1,7 +1,21 @@
+import subprocess
+import sysconfig
+from pathlib import Path
+
 import pytest
 
 from davo import cli
 from davo.services.photo import cli as photo_cli
+
+
+@pytest.mark.parametrize("name", ["davo", "cit", "davo-photo", "davo-s3sync"])
+def test_installed_console_script_help(name, tmp_path):
+    script = Path(sysconfig.get_path("scripts")) / name
+    result = subprocess.run(
+        [str(script), "--help"], cwd=tmp_path, capture_output=True,
+        text=True, check=True,
+    )
+    assert f"usage: {name} " in result.stdout
 
 
 @pytest.mark.parametrize(

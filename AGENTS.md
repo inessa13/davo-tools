@@ -22,7 +22,7 @@ Treat implementation in this repo (`pyproject.toml`, `davo/`, `tests/`, CI) as t
 | Package | `davo` (declared in [`pyproject.toml`](pyproject.toml) → `[project]` / `[tool.setuptools.packages.find]`) |
 | CLI entry | `davo.cli:main` → `[project.scripts]` `davo` in [`pyproject.toml`](pyproject.toml) |
 | Other console scripts | `cit`, `davo-photo`, `davo-s3sync` — see `[project.scripts]` in [`pyproject.toml`](pyproject.toml) |
-| Tests | `tests/` — **`make venv`** (prefers **uv**, else `python3 -m venv`) installs **`.[test,lint]`**, then **`make test`**. Pytest: `pyproject.toml` → `[tool.pytest.ini_options]`. |
+| Tests | `tests/` — **`make venv`** (prefers **uv**, else `python3.12 -m venv`) installs **`.[test,lint]`**, then **`make test`**. Pytest: `pyproject.toml` → `[tool.pytest.ini_options]`. |
 | Lint | **`make lint`** — `ruff check`, `isort --check-only`, `pylint davo`. Settings in `pyproject.toml`. |
 | Dependencies | [`pyproject.toml`](pyproject.toml) → `[project.dependencies]`; optional **`[project.optional-dependencies]`** groups **`test`**, **`lint`** |
 

@@ -2,7 +2,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
-import boto.exception
+from botocore.exceptions import BotoCoreError, ClientError
 
 STATUS_NON_NFC = "non-nfc"
 STATUS_DUPLICATE = "duplicate"
@@ -10,12 +10,7 @@ STATUS_CONFLICT = "conflict"
 STATUS_UNVERIFIABLE = "unverifiable"
 
 _MD5_ETAG_RE = re.compile(r"[0-9a-fA-F]{32}")
-_BOTO_ERRORS = (
-    boto.exception.BotoClientError,
-    boto.exception.BotoServerError,
-    boto.exception.PleaseRetryException,
-    OSError,
-)
+_BOTO_ERRORS = (BotoCoreError, ClientError, OSError)
 
 
 def canonical_key(name):
@@ -178,14 +173,7 @@ def repair_issue(  # pylint: disable=too-many-return-statements
                 message="NFC target appeared during repair",
             )
         try:
-            copied = source.copy(
-                bucket_name,
-                issue.canonical_name,
-                metadata=None,
-                preserve_acl=True,
-                encrypt_key=False,
-                validate_dst_bucket=True,
-            )
+            copied = source.copy(bucket_name, issue.canonical_name)
         except _BOTO_ERRORS as exc:
             return RepairOutcome(
                 issue=refreshed,

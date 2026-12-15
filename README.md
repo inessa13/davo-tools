@@ -4,26 +4,31 @@ Personal CLI utilities (`davo`, `cit`, `davo-photo`, `davo-s3sync`). Package met
 
 ## Installation
 
-Requires Python 3.11.
+Use Python 3.12 by default. Python 3.11 is also supported.
+On Linux, OpenCV requires the system OpenGL library (`libgl1` on Debian).
 
 Basic installation, without deps for keepass and other optional and heavy deps
 
 ```bash
-uv tool install "davo-tools @ https://github.com/inessa13/davo-tools/archive/refs/heads/master.tar.gz"
+uv tool install --python 3.12 "davo-tools @ https://github.com/inessa13/davo-tools/archive/refs/heads/master.tar.gz"
 ```
 
 Full installation with all functional deps (except dev deps)
 
 ```bash
-sudo apt get install libxml2 libxslt
-uv tool install "davo-tools[full] @ https://github.com/inessa13/davo-tools/archive/refs/heads/master.tar.gz"
+sudo apt-get install libgl1 libxslt1.1
+uv tool install --python 3.12 "davo-tools[full] @ https://github.com/inessa13/davo-tools/archive/refs/heads/master.tar.gz"
 ```
 
 ## Development
 
 Use a **virtual environment** so tests and editable install do not touch system Python.
 
-Recommended: **[uv](https://docs.astral.sh/uv/getting-started/installation/)** (fast resolver and installs). `make venv` uses **`uv venv`** + **`uv pip install -e ".[test,lint]"`** when `uv` is on your `PATH`; otherwise it falls back to **`python3 -m venv`** and pip.
+Run `make venv` to create a Python 3.12 environment and install the test and
+lint dependencies. It uses [uv](https://docs.astral.sh/uv/) when available,
+or `python3.12 -m venv` and pip. When migrating an existing 3.11 environment,
+move `.venv` aside first. To use 3.11 explicitly, run
+`make venv PYTHON_VERSION=3.11`.
 
 ```bash
 make              # or: make help — lists targets

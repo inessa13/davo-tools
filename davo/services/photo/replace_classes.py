@@ -33,10 +33,10 @@ PREFIXES = (
 PREFIXES_P = "|".join(PREFIXES)
 
 P_SOURCE_CODE = (
-    r".*(?P<source_prefix>" + PREFIXES_P + ")(?P<source_num>\d{3,6})\D*.*$"
+    r".*(?P<source_prefix>" + PREFIXES_P + r")(?P<source_num>\d{3,6})\D*.*$"
 )
 P_SOURCE_CODE2 = (
-    r".*(?P<source_prefix>" + PREFIXES_P + ")(?P<source_code>[0-9_]+)\D*.*$"
+    r".*(?P<source_prefix>" + PREFIXES_P + r")(?P<source_code>[0-9_]+)\D*.*$"
 )
 
 

@@ -2,9 +2,10 @@
 VENV ?= .venv
 UV ?= uv
 LINT_PATH ?= davo tests
-LIB_TEST_PYTHONS ?= 3.11 # 3.12 3.13 3.14
-# Prefer PYTHON from env / command line; else .venv if present; else python3 on PATH.
-PY = $(if $(strip $(PYTHON)),$(PYTHON),$(shell test -x $(CURDIR)/$(VENV)/bin/python && echo "$(CURDIR)/$(VENV)/bin/python" || echo python3))
+PYTHON_VERSION ?= $(shell cat .python-version)
+LIB_TEST_PYTHONS ?= 3.11 3.12
+# Prefer PYTHON from env / command line; else .venv if present; else the project Python on PATH.
+PY = $(if $(strip $(PYTHON)),$(PYTHON),$(shell test -x $(abspath $(VENV))/bin/python && echo "$(abspath $(VENV))/bin/python" || echo python$(PYTHON_VERSION)))
 
 .PHONY: help test tests test-lib venv coverage lint
 
@@ -13,7 +14,7 @@ help:
 	@echo ""
 	@echo "  make help      — this message (default when you run \`make\` with no goal)"
 	@echo "  make venv      — create virtualenv at VENV ($(VENV)) and pip install -e \".[test,lint]\""
-	@echo "                  uses $(UV) when on PATH, else python3 -m venv + pip"
+	@echo "                  uses $(UV) when on PATH, else python$(PYTHON_VERSION) -m venv + pip"
 	@echo "  make test      — run pytest (alias: make tests)"
 	@echo "  make test-lib  — install Python $(LIB_TEST_PYTHONS) with uv and run tests for each version"
 	@echo "  make coverage  — pytest with coverage for package \`davo\` (terminal table + htmlcov/)"
@@ -71,12 +72,20 @@ lint:
 	exit $$status
 
 venv:
-	@if command -v "$(UV)" >/dev/null 2>&1; then \
-		"$(UV)" venv "$(VENV)"; \
-		"$(UV)" pip install --python "$(CURDIR)/$(VENV)/bin/python" -e ".[test,lint]"; \
+	@set -e; \
+	if test -x "$(VENV)/bin/python"; then \
+		current=$$("$(VENV)/bin/python" -c 'import sys; print("%d.%d" % sys.version_info[:2])'); \
+		if test "$$current" != "$(PYTHON_VERSION)"; then \
+			echo "$(VENV) uses Python $$current. Move it aside or choose a fresh VENV for Python $(PYTHON_VERSION)." >&2; \
+			exit 1; \
+		fi; \
+	elif command -v "$(UV)" >/dev/null 2>&1; then \
+		"$(UV)" venv --python "$(PYTHON_VERSION)" "$(VENV)"; \
 	else \
-		echo "Note: install uv for faster venv+install (https://docs.astral.sh/uv/getting-started/installation/)" >&2; \
-		python3 -m venv "$(VENV)"; \
-		"$(VENV)/bin/pip" install -U pip; \
-		"$(VENV)/bin/pip" install -e ".[test,lint]"; \
+		python$(PYTHON_VERSION) -m venv "$(VENV)"; \
+	fi; \
+	if command -v "$(UV)" >/dev/null 2>&1; then \
+		"$(UV)" pip install --python "$(VENV)/bin/python" -e ".[test,lint]"; \
+	else \
+		"$(VENV)/bin/python" -m pip install -e ".[test,lint]"; \
 	fi

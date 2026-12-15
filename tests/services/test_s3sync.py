@@ -274,7 +274,7 @@ def test_on_diff_excludes_ignored_remote_keys(tmp_path, monkeypatch, no_cache):
     cached_values = []
 
     monkeypatch.setattr(conf, "init", lambda: None)
-    monkeypatch.setattr(utils, "connect_bucket", lambda: object())
+    monkeypatch.setattr(utils, "connect_bucket", SimpleNamespace)
     monkeypatch.setattr(
         utils, "iter_local_path", lambda **_kwargs: [str(local_file)]
     )

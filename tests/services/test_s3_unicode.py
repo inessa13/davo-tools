@@ -85,7 +85,7 @@ def diff_namespace(path, **options):
 
 def configure_diff(monkeypatch, local_paths, remote_keys, local_names):
     monkeypatch.setattr(conf, "init", lambda: None)
-    monkeypatch.setattr(utils, "connect_bucket", object)
+    monkeypatch.setattr(utils, "connect_bucket", SimpleNamespace)
     monkeypatch.setattr(
         utils,
         "iter_local_path",

@@ -3,11 +3,9 @@ import os
 import tempfile
 import time
 
-import boto.s3.key
-
 import davo.utils
 
-from . import cache, conf, key_normalization, utils
+from . import conf, key_normalization, utils
 
 
 class _Task:
@@ -99,38 +97,6 @@ class _Task:
         utils.output_finish(self.worker.output, line)
 
 
-def _upload(key, callback, local_path, cb_num, replace=False):
-    local_file_path = utils.file_path(local_path)
-
-    with open(local_file_path, "rb") as local_file:
-        key.set_contents_from_file(
-            local_file,
-            replace=replace,
-            cb=callback,
-            num_cb=cb_num,
-            rewind=True,
-        )
-
-    if replace:
-        stat = os.stat(local_file_path)
-        size = stat.st_size
-    else:
-        size = key.size
-
-    cache.cache.update(
-        key.name,
-        {
-            "name": key.name,
-            "size": size,
-            "last_modified": datetime.datetime.utcnow().strftime(
-                "%Y-%m-%dT%H:%M:%S.000Z"
-            ),
-            "etag": key.etag,
-        },
-    )
-    cache.cache.flush()
-
-
 class Upload(_Task):
     done = "uploaded"
 
@@ -141,11 +107,9 @@ class Upload(_Task):
         return self.data.get("local_size") or 0
 
     def handler(self):
-        _upload(
-            boto.s3.key.Key(bucket=self.bucket, name=self.name),
-            self.progress,
-            self.data["local_path"],
-            conf.get("UPLOAD_CB_NUM"),
+        self.bucket.upload(
+            self.name, utils.file_path(self.data["local_path"]),
+            self.progress, conf.get("UPLOAD_CB_NUM"), replace=False,
         )
         self.data["comment"] = ["uploaded"]
 
@@ -160,12 +124,9 @@ class ReplaceUpload(_Task):
         return self.data.get("local_size") or 0
 
     def handler(self):
-        _upload(
-            self.data["key"],
-            self.progress,
-            self.data["local_path"],
-            conf.get("UPLOAD_CB_NUM"),
-            replace=True,
+        self.bucket.upload(
+            self.data["key"].name, utils.file_path(self.data["local_path"]),
+            self.progress, conf.get("UPLOAD_CB_NUM"), replace=True,
         )
         self.data["comment"] = ["uploaded(replaced)"]
 
@@ -188,20 +149,12 @@ class RenameRemote(_Task):
         return "rename_remote"
 
     def handler(self):
-        new_key = self.data["key"].copy(
-            conf.get("BUCKET"),
-            self.data["local_name"],
-            metadata=None,
-            preserve_acl=True,
-            encrypt_key=False,
-            validate_dst_bucket=True,
-        )
-
-        if new_key:
-            self.data["key"].delete()
-            self.data["comment"] = ["renamed"]
-        else:
-            raise Exception("s3 key copy failed")
+        source = self.data["key"]
+        name = self.data["local_name"]
+        etag = source.copy(self.bucket.name, name)
+        self.bucket.verify_object(name, source.size, etag).save_to_cache()
+        source.delete()
+        self.data["comment"] = ["renamed"]
 
 
 class RenameLocal(_Task):

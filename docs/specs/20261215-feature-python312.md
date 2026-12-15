@@ -1,11 +1,14 @@
 ---
-status: accepted
+status: implemented
+type: feature
+slug: python312
+date: 2026-12-15
 ---
 
 # Python 3.12 and S3 compatibility
 
 Use Python 3.12 by default for installation and development. Support and test
-both Python 3.11 and 3.12. All four console scripts must start on both versions.
+both Python 3.11 and 3.12. Build wheels from the davo package tree. All four console scripts must start on both versions.
 
 Use boto3 for S3 on both interpreters. Preserve configured credentials, region
 names and endpoint hosts, bucket listing, recursive and delimited listing,

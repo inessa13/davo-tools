@@ -176,8 +176,9 @@ def on_list_buckets(_namespace):
     conf.init()
 
     conn = utils.connect_host()
-    for bucket in conn.get_all_buckets():
-        logger.info(bucket.name)
+    for page in conn.get_paginator("list_buckets").paginate():
+        for bucket in page.get("Buckets", ()):
+            logger.info(bucket["Name"])
 
 
 def on_diff(namespace, print_details=True):
@@ -231,6 +232,7 @@ def on_diff(namespace, print_details=True):
 
     if not namespace.no_cache:
         cache.cache.init()
+        bucket.local_cache = cache.cache
         if cache.cache.needs_full_refresh():
             logger.info("updating cache...")
             utils.update_cache(bucket)

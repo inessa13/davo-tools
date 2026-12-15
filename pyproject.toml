@@ -7,7 +7,7 @@ name = "davo-tools"
 version = "1.3.0"
 description = "Personal CLI utilities (davo, cit, davo-photo, davo-s3sync)"
 readme = "README.md"
-requires-python = ">=3.11,<3.12"
+requires-python = ">=3.11,<3.13"
 license = { text = "GPL-3.0" }
 authors = [{ name = "davo", email = "davo.fastcall@gmail.com" }]
 classifiers = [
@@ -17,6 +17,7 @@ classifiers = [
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
     "Topic :: Utilities",
 ]
 dependencies = [
@@ -27,7 +28,7 @@ dependencies = [
     "pyotp==2.10.0",
     "pexpect==4.9.0",
     "keyring==25.7.0",
-    "boto==2.49.0",
+    "boto3==1.45.0",
     "reprint==0.6.0",
     "pymediainfo==7.0.1",
     "opencv-python==5.0.0.93",
@@ -75,7 +76,7 @@ davo-s3sync = "davo.services.s3sync.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
-exclude = ["tests*"]
+include = ["davo", "davo.*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
