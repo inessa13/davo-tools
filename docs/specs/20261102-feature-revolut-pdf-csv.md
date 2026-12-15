@@ -37,7 +37,9 @@ The UTF-8 file has no BOM and uses these columns in order:
 
 The supported templates are identified by their localized statement, balance,
 and transaction headings. Russian and English month names and amount formats
-are accepted. Repeated transaction headers on continuation pages are parsed;
+are accepted. A right-aligned running balance can extend left of its column
+heading, including when the PDF stores thousands groups as separate words.
+Repeated transaction headers on continuation pages are parsed;
 other layouts fail explicitly.
 
 Before output, the converter checks the opening/closing equation, account and

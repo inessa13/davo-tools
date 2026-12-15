@@ -160,8 +160,8 @@ def _decimal(value):
         ) from exc
 
 
-def _line_amounts(line):
-    return [_decimal(match.group()) for match in _MONEY_RE.finditer(line.text)]
+def _amounts(text):
+    return [_decimal(match.group()) for match in _MONEY_RE.finditer(text)]
 
 
 def _summary(lines, language):
@@ -178,8 +178,8 @@ def _summary(lines, language):
     ]
     if len(product_lines) != 1 or len(total_lines) != 1:
         raise errors.UserError("Unsupported Revolut balance summary")
-    account = _line_amounts(product_lines[0])
-    total = _line_amounts(total_lines[0])
+    account = _amounts(product_lines[0].text)
+    total = _amounts(total_lines[0].text)
     if len(account) != 4 or len(total) != 4 or account != total:
         raise errors.UserError("Invalid Revolut balance summary totals")
     opening, money_out, money_in, closing = account
@@ -280,6 +280,24 @@ def _cell(line, start, end=None):
     )
 
 
+def _transaction_amounts(line, out_x, in_x, balance_x):
+    # The right-aligned balance can start to the left of its heading.
+    # Read both numbers in order so a column boundary cannot split one.
+    amounts = _amounts(_cell(line, out_x))
+    movement = _cell(line, out_x, balance_x)
+    balance = " ".join(word[4] for word in line.words if word[2] > balance_x)
+    if (
+        len(amounts) != 2
+        or not _MONEY_RE.search(movement)
+        or not _MONEY_RE.search(balance)
+    ):
+        raise errors.UserError("Invalid Revolut transaction amounts")
+    amount, running_balance = amounts
+    if _MONEY_RE.search(_cell(line, out_x, in_x)):
+        amount = -amount
+    return amount, running_balance
+
+
 def _transaction_kind(description, details):
     description_lower = description.casefold()
     details_lower = details.casefold()
@@ -313,15 +331,7 @@ def _page_transactions(page, language):
         description = _normalise_space(_cell(line, description_x, out_x))
         if not description:
             raise errors.UserError("Missing Revolut transaction description")
-        out_value = _cell(line, out_x, in_x)
-        in_value = _cell(line, in_x, balance_x)
-        balance_value = _cell(line, balance_x)
-        has_out = _MONEY_RE.search(out_value) is not None
-        has_in = _MONEY_RE.search(in_value) is not None
-        if has_out == has_in or _MONEY_RE.search(balance_value) is None:
-            raise errors.UserError("Invalid Revolut transaction amounts")
-        amount = -_decimal(out_value) if has_out else _decimal(in_value)
-        balance = _decimal(balance_value)
+        amount, balance = _transaction_amounts(line, out_x, in_x, balance_x)
         end_y = (
             dated_lines[index + 1][0].y
             if index + 1 < len(dated_lines)
