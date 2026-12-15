@@ -13,16 +13,30 @@ from davo import errors, settings
 logger = logging.getLogger(__name__)
 
 
-def find_project_config(start=None):
-    """Return the nearest project davo-tools configuration, if any."""
+def find_project_configs(start=None):
+    """Return project configurations from the filesystem root to *start*."""
     current = Path(start or os.getcwd()).expanduser().resolve()
     if current.is_file():
         current = current.parent
-    for directory in (current, *current.parents):
+    configs = []
+    for directory in reversed((current, *current.parents)):
         candidate = directory / settings.PROJECT_CONFIG_NAME
         if candidate.is_file():
-            return candidate
-    return None
+            configs.append(candidate)
+    return configs
+
+
+def find_project_config(start=None, section=None):
+    """Return the nearest project config, optionally declaring *section*."""
+    configs = find_project_configs(start)
+    if section is None:
+        return configs[-1] if configs else None
+    match = None
+    for config_path in configs:
+        contents = _load_yaml_mapping(config_path)
+        if section in contents:
+            match = config_path
+    return match
 
 
 def _load_yaml_mapping(path, optional=False):
@@ -35,11 +49,13 @@ def _load_yaml_mapping(path, optional=False):
             return None
         raise errors.UserError("Missing config: {}".format(path))
     try:
-        contents = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        contents = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
         raise errors.UserError(
             "Invalid config {}: {}".format(path, exc)
         ) from exc
+    if contents is None:
+        contents = {}
     if not isinstance(contents, dict):
         raise errors.UserError(
             "Invalid config {}: expected a mapping".format(path)
@@ -59,16 +75,19 @@ def deep_merge(base, override):
 
 
 def load_davo_config(start=None, user_path=None):
-    """Load the effective user and nearest-project davo-tools config.
+    """Load the effective user and hierarchical project configuration.
 
     Each layer has its own path root: relative paths are expanded before the
-    project layer is merged over the user layer.
+    project layers are merged over the user layer.
     """
     user_path = Path(user_path or settings.CONFIG_PATH_DAVO_TOOLS).expanduser()
-    project_path = find_project_config(start)
-    user = _load_yaml_mapping(user_path, optional=True) or {}
-    project = _load_yaml_mapping(project_path, optional=True) or {}
-    return deep_merge(user, project), user_path, project_path
+    project_paths = find_project_configs(start)
+    project_path = project_paths[-1] if project_paths else None
+    config = _load_yaml_mapping(user_path, optional=True) or {}
+    for path in project_paths:
+        config = deep_merge(config, _load_yaml_mapping(path))
+    return config, user_path, project_path
+
 
 _P_KP_STR = r"kp:(?P<key>.*):(?P<attr>username|password|url)$"
 _P_KR_STR = r"kr:((?P<service>.+):)?(?P<key>.+)$"

@@ -1,18 +1,18 @@
 import argparse
-import dataclasses
 import logging
 import os
 import re
+import sys
+import time
+from urllib.parse import urlsplit
 
-import boto.s3
-import boto.s3.bucket
-import boto.s3.connection
-import boto.s3.key
+import boto3
+from botocore.exceptions import ClientError, EndpointConnectionError
 
 import davo.errors
 from davo import utils
 
-from . import cache, conf
+from . import cache, conf, key_normalization, storage
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +51,7 @@ def file_path_info(path, project_root=None, current_root=None):
 
     # TODO: fix for windows
     path = "/" + os.path.join(*path.split("/"))
-    return path, key
+    return path, key_normalization.canonical_key(key)
 
 
 def file_key(path):
@@ -78,6 +78,7 @@ def iter_remote_path(
     recursive=False,
     cached=False,
     depth=None,
+    include_non_nfc=False,
 ):
     local_path, key = file_path_info(
         path,
@@ -87,108 +88,105 @@ def iter_remote_path(
     if key and os.path.isdir(local_path) and key[-1] != "/":
         key += "/"
 
-    params = {}
-    if depth is not None:
-        params["depth"] = depth
-    if not recursive:
-        params["delimiter"] = "/"
-
-    if key:
-        params["prefix"] = key.replace("\\", "/")
-
-    if cached:
-        return _iter_remote_cache(bucket, **params)
-
-    return _iter_remote(bucket, **params)
+    prefixes = (key,)
+    if include_non_nfc:
+        prefixes = key_normalization.prefix_variants(key)
+    return _iter_remote_prefixes(
+        bucket,
+        prefixes,
+        recursive=recursive,
+        cached=cached,
+        depth=depth,
+    )
 
 
-@dataclasses.dataclass
-class S3KeyCached:
-    bucket: boto.s3.bucket.Bucket
-    name: str
-    size: int
-    last_modified: str
-    etag: str
-
-    def _key(self):
-        return self.bucket.get_key(self.name)
-
-    def delete(self):
-        self._key().delete()
-        cache.cache.delete(self.name)
-        cache.cache.flush()
-
-    def copy(self, bucket, local_name, **kwargs):
-        new_key = self._key().copy(bucket, local_name, **kwargs)
-        if new_key:
-            cache.cache.update(
-                local_name,
-                {
-                    "name": local_name,
-                    "size": self.size,
-                    "last_modified": self.last_modified,
-                    "etag": self.etag,
-                },
-            )
-            cache.cache.flush()
-        return new_key
-
-    def get_contents_to_filename(self, *args, **kwargs):
-        return self._key().get_contents_to_filename(*args, **kwargs)
-
-    def set_contents_from_file(self, *args, **kwargs):
-        return self._key().set_contents_from_file(*args, **kwargs)
-
-    def url(self, ttl=3600):
-        return self._key().generate_url(expires_in=ttl)
+def _iter_remote_prefixes(
+    bucket,
+    prefixes,
+    recursive=False,
+    cached=False,
+    depth=None,
+):
+    seen = set()
+    iterator = _iter_remote_cache if cached else _iter_remote
+    for prefix in prefixes:
+        params = {}
+        if depth is not None:
+            params["depth"] = depth
+        if not recursive:
+            params["delimiter"] = "/"
+        if prefix:
+            params["prefix"] = prefix.replace("\\", "/")
+        for key in iterator(bucket, **params):
+            if key.name in seen:
+                continue
+            seen.add(key.name)
+            yield key
 
 
 def _iter_remote_cache(bucket, prefix=None, delimiter=None, depth=None):
     for data in cache.cache.select(
         prefix=prefix, delimiter=delimiter, depth=depth
     ):
-        yield S3KeyCached(bucket=bucket, **data)
+        yield storage.Key(bucket=bucket, **data)
 
 
 def _iter_remote(bucket, depth=None, **params):
-    for key in bucket.list(**params):
-        if not isinstance(key, boto.s3.key.Key) or key.name[-1] == "/":
-            continue
-        if depth and depth < key.name.count("/"):
-            continue
-        yield key
+    for page in bucket.pages(**params):
+        for key in page:
+            if depth and depth < key.name.count("/"):
+                continue
+            yield key
 
 
-def update_cache(bucket, reprint=None):
-    if cache.cache.total():
-        cache.cache.clear()
-
-    if reprint:
-        reprint[0] = "connecting..."
-
-    it = iter_remote_path(
-        bucket, path="", current_root="", recursive=True, cached=False
-    )
-    for index, s3key in enumerate(it):
-        if reprint and index % 100 == 0:
-            reprint[0] = "loading... ({})".format(index)
-        cache.cache.update(
-            s3key.name,
-            {
-                "name": s3key.name,
-                "size": s3key.size,
-                "last_modified": s3key.last_modified,
-                "etag": s3key.etag,
-            },
+def cache_update_prefix(path):
+    if path is None:
+        return ""
+    root = conf.get("PROJECT_ROOT")
+    target = os.path.abspath(path)
+    if os.path.isabs(path) or os.path.commonpath((root, target)) != root:
+        raise davo.errors.UserError(
+            "cache path must be relative and inside project"
         )
+    relative = os.path.relpath(target, root)
+    return "" if relative == "." else relative.replace(os.sep, "/")
 
-    if reprint:
-        reprint[0] = "saving..."
 
-    cache.cache.flush()
+def update_cache(bucket, prefix="", show_progress=False):
+    prefixes = key_normalization.prefix_variants(prefix) if prefix else ()
+    interactive = show_progress and sys.stderr.isatty()
+    count = 0
+    last_update = float("-inf")
 
-    if reprint:
-        reprint[0] = "saved successfully"
+    def report(force=False):
+        nonlocal last_update
+        now = time.monotonic()
+        if interactive and (force or now - last_update >= 0.2):
+            print(
+                f"\rUpdating S3 cache: {count} objects\033[K",
+                end="", file=sys.stderr, flush=True,
+            )
+            last_update = now
+
+    report(force=True)
+    try:
+        with cache.cache.refresh(prefixes):
+            for scope in prefixes or ("",):
+                for page in bucket.pages(prefix=scope):
+                    for key in page:
+                        if (
+                            scope and key.name != scope
+                            and not key.name.startswith(scope + "/")
+                        ):
+                            continue
+                        cache.cache.update(key.name, key.record())
+                        count += 1
+                        report()
+                    report(force=True)
+    finally:
+        if interactive:
+            print(file=sys.stderr, flush=True)
+    return count
 
 
 def check_file_type(filename, types):
@@ -233,7 +231,7 @@ def memoize(func):
 
 @memoize
 def find_project_root():
-    config = davo.utils.conf.find_project_config(get_cwd())
+    config = davo.utils.conf.find_project_config(get_cwd(), section="s3")
     return str(config.parent) if config else None
 
 
@@ -273,71 +271,54 @@ class Formatter(argparse.HelpFormatter):
         return ", ".join(parts)
 
 
-def connect_host(region=boto.s3.connection.NoHostProvided):
-    """
-    Connect s3 host by region.
-
-    :param str region:
-
-    :rtype: boto.s3.connection.S3Connection
-    """
-    return boto.s3.connection.S3Connection(
-        conf.get("ACCESS_KEY"),
-        conf.get("SECRET_KEY"),
-        host=region,
+def connect_host(region=None):
+    """Accept an AWS region name or a configured S3 endpoint."""
+    endpoint = None
+    if region and not re.fullmatch(r"[a-z]+(?:-[a-z0-9]+)+-\d+", region):
+        endpoint = region if "://" in region else f"https://{region}"
+        host = urlsplit(endpoint).hostname or ""
+        match = re.fullmatch(
+            r"s3(?:[.-]dualstack)?[.-]([\w-]+)\.amazonaws\.com(?:\.cn)?",
+            host,
+        )
+        region = match.group(1) if match else None
+    return boto3.client(
+        "s3", region_name=region, endpoint_url=endpoint,
+        aws_access_key_id=conf.get("ACCESS_KEY"),
+        aws_secret_access_key=conf.get("SECRET_KEY"),
     )
-
-
-def connect_host_bucket(region_host, bucket_name):
-    conn = connect_host(region_host)
-    if conn is None:
-        raise davo.errors.UserError("Connection failed")
-
-    return conn.lookup(bucket_name, validate=True)
 
 
 def connect_bucket(name=None, regions=None):
     if name is None:
         name = conf.get("BUCKET")
-        # регион грузим из настроек, только если сам бакет оттуда, если бакет
-        #  это параметр из консоли, то регион не грузим.
         if regions is None:
             regions = conf.get("ALLOWED_REGIONS")
-
     if not name:
         raise davo.errors.UserError("Specify bucket or use valid root!")
+    if isinstance(regions, str):
+        regions = [item.strip() for item in regions.split(",") if item.strip()]
 
-    if regions and isinstance(regions, str):
-        regions = regions.replace(" ", "").strip(",")
-        if not regions:
-            regions = []
-        else:
-            regions = regions.split(",")
-    elif not regions:
-        regions = []
-
-    if len(regions) == 1:
-        return _connect_bucket(name, regions[0])
-
-    if not regions:
-        logger.warning("Bucket `%s` region not set, using full lookup", name)
-
-    for region in boto.s3.regions():
-        logger.info("region %s...", region.endpoint)
+    last_error = None
+    for region in regions or (None,):
+        client = connect_host(region)
+        try:
+            info = client.head_bucket(Bucket=name)
+        except (ClientError, EndpointConnectionError) as exc:
+            last_error = exc
+            continue
+        # The SDK follows AWS region redirects, even for an explicit region.
+        actual = info.get("BucketRegion")
+        host = urlsplit(client.meta.endpoint_url).hostname or ""
         if (
-            regions
-            and region.name not in regions
-            and region.endpoint not in regions
+            region and actual and actual != client.meta.region_name
+            and host.endswith((".amazonaws.com", ".amazonaws.com.cn"))
         ):
             continue
-        if (bucket := _connect_bucket(name, region.endpoint)) is not None:
-            return bucket
-
-    raise davo.errors.Error("Bucket not found")
-
-
-def _connect_bucket(name, region_host):
-    return connect_host_bucket(region_host, name)
+        return storage.Bucket(client, name)
+    if last_error is not None:
+        raise davo.errors.Error(str(last_error)) from last_error
+    raise davo.errors.Error("Bucket not found in the configured regions")
 
 
 def output_finish(output, string):

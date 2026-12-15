@@ -192,18 +192,19 @@ def _normalise_user(value):
 
 def find_fns_config(start=None):
     """Return the nearest project configuration used by FNS writes."""
-    return config_utils.find_project_config(start)
+    return config_utils.find_project_config(start, section="fns")
 
 
 def load_fns_user_names(start=None):
     """Read FNS seller aliases without requiring a project configuration."""
-    contents, _user_path, config_path = config_utils.load_davo_config(start)
+    contents, _user_path, _project_path = config_utils.load_davo_config(start)
     fns = contents.get("fns", {})
     if not isinstance(fns, dict):
         raise errors.UserError("Invalid fns: expected a mapping")
     user_names = fns.get("user_names", {})
     if not isinstance(user_names, dict):
         raise errors.UserError("Invalid fns.user_names: expected a mapping")
+    config_path = find_fns_config(start)
     return {
         str(key): str(value) for key, value in user_names.items()
     }, config_path

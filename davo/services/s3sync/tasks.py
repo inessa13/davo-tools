@@ -1,12 +1,11 @@
 import datetime
 import os
+import tempfile
 import time
-
-import boto.s3.key
 
 import davo.utils
 
-from . import cache, conf, utils
+from . import conf, key_normalization, utils
 
 
 class _Task:
@@ -35,26 +34,31 @@ class _Task:
         self.handler()
 
         size = self.size()
-        if size:
-            self.worker.speed_list.append(size / (time.time() - self._t))
+        delta = time.time() - self._t
+        if size and delta:
+            self.worker.speed_list.append(size / delta)
 
         self.output_finish()
-        self.worker.cb_queue.put((self.name, 100, size))
 
     def size(self):  # pylint: disable=no-self-use
         return 0
 
     def progress(self, uploaded, full):
         len_full = 40
-        progress = round(float(uploaded) / full, 2) * 100
+        if full:
+            progress = round(float(uploaded) / full, 2) * 100
+        else:
+            progress = 100.0
         progress_len = int(progress) * len_full // 100
 
         size = self.size()
-        if size:
+        delta = time.time() - self._t
+        if size and full and delta:
             uploaded = size * float(uploaded) / full
-            speed_value = self.worker.speed(uploaded / (time.time() - self._t))
+            speed_value = self.worker.speed(uploaded / delta)
             speed_human = davo.utils.format.humanize_speed(speed_value)
         else:
+            uploaded = 0
             speed_value = 0
             speed_human = "n\\a"
 
@@ -64,7 +68,8 @@ class _Task:
         else:
             estimate = ""
 
-        self.worker.cb_queue.put((self.name, progress, uploaded))
+        if self.worker.cb_queue:
+            self.worker.cb_queue.put((self.name, progress, uploaded))
 
         line = conf.get("UPLOAD_FORMAT").format(
             progress="=" * progress_len,
@@ -92,38 +97,6 @@ class _Task:
         utils.output_finish(self.worker.output, line)
 
 
-def _upload(key, callback, local_path, cb_num, replace=False):
-    local_file_path = utils.file_path(local_path)
-
-    with open(local_file_path, "rb") as local_file:
-        key.set_contents_from_file(
-            local_file,
-            replace=replace,
-            cb=callback,
-            num_cb=cb_num,
-            rewind=True,
-        )
-
-    if replace:
-        stat = os.stat(local_file_path)
-        size = stat.st_size
-    else:
-        size = key.size
-
-    cache.cache.update(
-        key.name,
-        {
-            "name": key.name,
-            "size": size,
-            "last_modified": datetime.datetime.utcnow().strftime(
-                "%Y-%m-%dT%H:%M:%S.000Z"
-            ),
-            "etag": key.etag,
-        },
-    )
-    cache.cache.flush()
-
-
 class Upload(_Task):
     done = "uploaded"
 
@@ -134,11 +107,9 @@ class Upload(_Task):
         return self.data.get("local_size") or 0
 
     def handler(self):
-        _upload(
-            boto.s3.key.Key(bucket=self.bucket, name=self.name),
-            self.progress,
-            self.data["local_path"],
-            conf.get("UPLOAD_CB_NUM"),
+        self.bucket.upload(
+            self.name, utils.file_path(self.data["local_path"]),
+            self.progress, conf.get("UPLOAD_CB_NUM"), replace=False,
         )
         self.data["comment"] = ["uploaded"]
 
@@ -153,12 +124,9 @@ class ReplaceUpload(_Task):
         return self.data.get("local_size") or 0
 
     def handler(self):
-        _upload(
-            self.data["key"],
-            self.progress,
-            self.data["local_path"],
-            conf.get("UPLOAD_CB_NUM"),
-            replace=True,
+        self.bucket.upload(
+            self.data["key"].name, utils.file_path(self.data["local_path"]),
+            self.progress, conf.get("UPLOAD_CB_NUM"), replace=True,
         )
         self.data["comment"] = ["uploaded(replaced)"]
 
@@ -181,20 +149,12 @@ class RenameRemote(_Task):
         return "rename_remote"
 
     def handler(self):
-        new_key = self.data["key"].copy(
-            conf.get("BUCKET"),
-            self.data["local_name"],
-            metadata=None,
-            preserve_acl=True,
-            encrypt_key=False,
-            validate_dst_bucket=True,
-        )
-
-        if new_key:
-            self.data["key"].delete()
-            self.data["comment"] = ["renamed"]
-        else:
-            raise Exception("s3 key copy failed")
+        source = self.data["key"]
+        name = self.data["local_name"]
+        etag = source.copy(self.bucket.name, name)
+        self.bucket.verify_object(name, source.size, etag).save_to_cache()
+        source.delete()
+        self.data["comment"] = ["renamed"]
 
 
 class RenameLocal(_Task):
@@ -205,15 +165,13 @@ class RenameLocal(_Task):
 
     def handler(self):
         dest_name = os.path.join(
-            conf.get("PROJECT_ROOT"), self.data["key"].name
+            conf.get("PROJECT_ROOT"),
+            key_normalization.canonical_key(self.data["key"].name),
         )
 
         davo.utils.path.ensure(dest_name, commit=True)
 
-        os.rename(
-            os.path.join(conf.get("PROJECT_ROOT"), self.data["local_name"]),
-            dest_name,
-        )
+        os.rename(self.data["local_path"], dest_name)
         self.data["comment"] = ["renamed"]
 
 
@@ -229,11 +187,33 @@ class Download(_Task):
     def handler(self):
         file_path = self.data["local_path"]
         davo.utils.path.ensure(file_path, commit=True)
-        self.data["key"].get_contents_to_filename(
-            file_path,
-            cb=self.progress,
-            num_cb=20,
+        directory = os.path.dirname(file_path) or "."
+        prefix = ".{}.".format(os.path.basename(file_path))
+        descriptor, temp_path = tempfile.mkstemp(
+            dir=directory,
+            prefix=prefix,
+            suffix=".part",
         )
+        os.close(descriptor)
+        try:
+            self.data["key"].get_contents_to_filename(
+                temp_path,
+                cb=self.progress,
+                num_cb=20,
+            )
+            actual_size = os.path.getsize(temp_path)
+            expected_size = self.size()
+            if actual_size != expected_size:
+                raise OSError(
+                    "downloaded size mismatch: expected {}, got {}".format(
+                        expected_size,
+                        actual_size,
+                    )
+                )
+            os.replace(temp_path, file_path)
+        finally:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
 
 
 class DeleteLocal(_Task):

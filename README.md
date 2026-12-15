@@ -4,26 +4,31 @@ Personal CLI utilities (`davo`, `cit`, `davo-photo`, `davo-s3sync`). Package met
 
 ## Installation
 
-Requires Python 3.11.
+Use Python 3.12 by default. Python 3.11 is also supported.
+On Linux, OpenCV requires the system OpenGL library (`libgl1` on Debian).
 
 Basic installation, without deps for keepass and other optional and heavy deps
 
 ```bash
-uv tool install "davo-tools @ https://github.com/inessa13/davo-tools/archive/refs/heads/master.tar.gz"
+uv tool install --python 3.12 "davo-tools @ https://github.com/inessa13/davo-tools/archive/refs/heads/master.tar.gz"
 ```
 
 Full installation with all functional deps (except dev deps)
 
 ```bash
-sudo apt get install libxml2 libxslt
-uv tool install "davo-tools[full] @ https://github.com/inessa13/davo-tools/archive/refs/heads/master.tar.gz"
+sudo apt-get install libgl1 libxslt1.1
+uv tool install --python 3.12 "davo-tools[full] @ https://github.com/inessa13/davo-tools/archive/refs/heads/master.tar.gz"
 ```
 
 ## Development
 
 Use a **virtual environment** so tests and editable install do not touch system Python.
 
-Recommended: **[uv](https://docs.astral.sh/uv/getting-started/installation/)** (fast resolver and installs). `make venv` uses **`uv venv`** + **`uv pip install -e ".[test,lint]"`** when `uv` is on your `PATH`; otherwise it falls back to **`python3 -m venv`** and pip.
+Run `make venv` to create a Python 3.12 environment and install the test and
+lint dependencies. It uses [uv](https://docs.astral.sh/uv/) when available,
+or `python3.12 -m venv` and pip. When migrating an existing 3.11 environment,
+move `.venv` aside first. To use 3.11 explicitly, run
+`make venv PYTHON_VERSION=3.11`.
 
 ```bash
 make              # or: make help — lists targets
@@ -38,23 +43,40 @@ With an activated venv: `source .venv/bin/activate`, then `make test` or `python
 
 ## Configuration
 
-`davo` reads two optional YAML mappings: `~/Dropbox/etc/davo-tools.yaml` for
-settings shared between devices and the nearest `.davo-tools.yaml` for project
-settings. The project mapping is merged over the user mapping recursively:
-individual mapping values are overridden, while lists and scalar values are
-replaced. Paths beginning with `./` are resolved relative to the file that
-defines them.
+`davo` reads an optional `~/Dropbox/etc/davo-tools.yaml` for settings shared
+between devices, then every `.davo-tools.yaml` from the filesystem root to the
+current directory. Mappings merge recursively from upper to lower levels;
+lists and scalar values are replaced. The user file supplies the
+lowest-priority defaults. Paths beginning with `./` are resolved relative to
+the file that defines them.
+
+For example, a project can define S3 settings in its upper-level
+`.davo-tools.yaml`:
+
+```yaml
+s3:
+  BUCKET: my-bucket
+  IGNORE: [".git"]
+```
+
+A nested directory can add its own `.davo-tools.yaml` without changing the S3
+root:
+
+```yaml
+compare:
+  dest_path: ./backup
+  ignore: [".git"]
+```
+
+Commands use the nearest file that explicitly declares their block as the
+working root. In this example S3 paths remain relative to the upper project,
+while `file compare` uses the nested directory. Other supported blocks can be
+defined at either level:
 
 ```yaml
 fns:
   user_names:
     "ООО «Интернет Решения»": Озон
-s3:
-  BUCKET: my-bucket
-  IGNORE: [".git"]
-compare:
-  dest_path: ./backup
-  ignore: [".git"]
 vpn:
   keepass_db_path: ./pwd.kdbx
   default_account: work
@@ -69,6 +91,51 @@ Move the contents of legacy `s3sync.yaml`, `.s3sync`, `vpn.yaml`, and
 blocks. Root-level `dest_path` and `ignore` also move into `compare`. Legacy
 files are not read. `davo s3 init BUCKET` creates or updates the current
 project's `.davo-tools.yaml` with `s3.BUCKET`.
+
+### Refreshing the S3 cache
+
+Run `davo s3 cache-update` to refresh the whole bucket. To refresh an object
+or a directory subtree, pass a path relative to your current directory
+within the S3 project.
+
+```bash
+davo s3 cache-update photos/cover.jpg
+davo s3 cache-update photos/2026
+```
+
+## S3 and Unicode filenames
+
+S3 synchronization uses Unicode NFC as the canonical form for object keys and
+newly downloaded local paths. This avoids false create/delete/rename results
+when macOS exposes a filename in decomposed NFD form while Linux or Windows
+uses the equivalent composed NFC form. The exact local path is still used for
+filesystem reads, so an existing NFD filename on macOS remains accessible.
+
+Before ordinary sync, audit an existing bucket prefix for legacy non-NFC keys:
+
+```bash
+davo s3 unicode check [PATH]
+davo s3 unicode fix [PATH]
+```
+
+`PATH` defaults to the current directory and both commands scan recursively
+using live S3 data rather than the local cache. `check` exits non-zero when it
+finds issues. `fix` copies safely verifiable objects to NFC, verifies the copy,
+then deletes the old key; it also removes verified NFC/NFD duplicates. Conflicts
+are left untouched and keep the command's exit status non-zero. Verification
+is intentionally conservative: automatic deletion requires equal size and a
+matching single-part MD5 ETag, so multipart-upload ETags are reported as
+unverifiable. Regular `diff` and `update` stop with a repair hint if their
+selected prefix still contains a non-NFC S3 key.
+
+`davo s3 update` continues independent actions if an individual upload,
+download, delete, or rename fails, then reports succeeded, failed, and skipped
+counts. Any failed action makes the command exit with status 1; rerun the
+command to retry after correcting the underlying problem. Downloads are first
+written to a temporary file beside the destination and checked against the S3
+object size before an atomic replacement. An interrupted new download leaves
+no destination file, while a failed `--replace-download` keeps the existing
+file unchanged.
 
 ## FNS receipts
 
@@ -148,10 +215,31 @@ with `-W/--rewrite`; an explicit `-o/--out` or custom image pattern is never
 overwritten.  Use `-R/--rename-processed` to mark sources after success.
 See [docs/file-safety.md](docs/file-safety.md) for the full contract.
 
+## PDF compression
+
+`davo pdf compress` scans the current directory for PDFs. Use `-r` to
+include subdirectories, or pass files and directories to select the inputs.
+`-D/--separate-dir` preserves relative paths and filenames under
+`./davo_pdf_compress/`. To choose a single output with `-o`, pass one input
+file and omit `-D`.
+
+```bash
+davo pdf compress
+davo pdf compress -D -r
+davo pdf compress -o small.pdf scan.pdf
+```
+
 ## Image conversion
 
-`davo im convert` writes derived copies beside their sources. The default
-output is `<stem>_converted<extension>`. With `-D/--separate-dir` it writes
+`davo im convert` accepts any number of files and directories. With no
+arguments it scans the current directory. Use `-r` to include subdirectories.
+Inputs are processed in argument order, with each directory sorted by path.
+Each source is converted once. If two sources map to the same output, the
+first takes that path, including with `-W`. Counters such as `[CCC]` use
+the same sequence across all inputs. A skipped output keeps its number.
+
+By default, each copy is saved beside its source as
+`<stem>_converted<extension>`. With `-D/--separate-dir` the command writes
 `davo_im_convert/<relative-path-from-cwd>` using the original filename
 instead of a suffix. Execution is the default; use `-0/--dry-run` to report
 the plan without writing files. Existing automatic outputs are skipped unless
@@ -161,13 +249,31 @@ a successful write. After writing files it reports total original and result
 sizes and the percentage reduction. With `-v/--verbose` each file line also
 ends with `(NN.NN% reduction)`.
 
+Use `--width PX` or `--height PX` to reduce one side while preserving
+proportions. These options never upscale and are mutually exclusive with
+each other and `-t/--thumbnail`. Use `--format EXT` to select a Pillow output
+format and replace the final filename extension, including with `-D` or `-P`.
+Extensions are case-insensitive and may start with a dot. Use `--drop-alpha`
+to save a transparent image as JPEG.
+
+Use `-q/--quality 0..100` to reencode with an explicit quality. JPEG and WebP
+use this setting. By default, conversions keep the encoder's default quality,
+and files that require no conversion are copied as-is.
+
 ```bash
 davo im convert photo.jpg
+davo im convert -f webp a.jpg b.png
+davo im convert -q 65 photo.jpg
 davo im convert -0 photo.jpg
 davo im convert -W photo.jpg
 davo im convert -D photo.jpg
 davo im convert -v photo.jpg
 davo im convert -t 800 photo.jpg
+davo im convert --width 1200 photo.jpg
+davo im convert --height 800 --format webp photo.png
+davo im convert -H 800 -f webp photo.png
+davo im convert -D --format webp photos/photo.png
+davo im convert --format webp -P '[source:name]_small.jpg' photo.png
 ```
 
 `davo pdf form` creates a PDF from PDF, JPEG, PNG, BMP, TXT, and HTML inputs, fitting each
@@ -264,14 +370,17 @@ davo vid info --meta movie.mp4
 
 ## Video compression
 
-`davo vid compress` writes H.264-compressed copies beside the input videos.
-It accepts files or directories; use `-r` to scan directories recursively.
+`davo vid compress` scans the current directory for videos and writes
+H.264-compressed copies beside them. Use `-r` to include subdirectories,
+or pass files and directories to select the inputs.
 
 ```bash
 davo vid compress movie.mov
 davo vid compress first.mp4 second.mkv --crf 20
-davo vid compress -r .
+davo vid compress
+davo vid compress -r
 davo vid compress --mp4 movie.mov
+davo vid compress -D --mp4 clips/a.mov
 davo vid compress -R movie.mov
 davo vid compress -0 movie.mov
 davo vid compress -W movie.mov
@@ -279,6 +388,12 @@ davo vid compress -H 720 movie.mov
 ```
 
 The default output is `<stem>_compressed<extension>` (`.mp4` with `--mp4`).
+`-D/--separate-dir` mirrors paths under `./davo_vid_compress/` and keeps the
+source stem. For example, `-D --mp4 clips/a.mov` writes
+`davo_vid_compress/clips/a.mp4`. This mode skips its output directory and
+sources outside the current directory. If several inputs map to one output,
+the first takes that path, even with `-W`. Use `-0` to preview the paths.
+
 Use `-H/--height` to limit the output height from 144 to 2160 pixels (for
 example, `-H 240`, `-H 360`, or `-H 720`). The width is calculated
 automatically without changing the aspect ratio; videos already shorter than
@@ -292,13 +407,21 @@ succeeds.
 
 ## Bank statements
 
-`davo pa sber2csv`, `davo pa tbank2csv`, and `davo pa ozon2csv` convert their
-supported PDF statements into the common expenses CSV format. Each accepts PDF
-paths or directories, `-o/--out`, `-0/--dry-run`, `-v/--verbose`, and
-`-W/--rewrite`; automatic output is named after its PDF. `-O/--original-comment`
-adds an `Оригинал` column with the unmodified bank description.
+`davo pa sber2csv`, `davo pa tbank2csv`, `davo pa ozon2csv`, and
+`davo pa revo2csv` convert their supported PDF statements to CSV. Each accepts
+PDF paths or directories, `-o/--out`, `-0/--dry-run`, `-v/--verbose`, and
+`-W/--rewrite`; automatic output is named after its PDF. The first three use
+the common expenses format, and `-O/--original-comment` adds an `Оригинал`
+column with the unmodified bank description.
+
+`revo2csv` accepts Russian and English Revolut current-account statements and
+writes the Russian Revolut V3 importer schema in UTF-8 without a BOM. PDF dates
+are emitted at `00:00:00` because statements contain no transaction time. The
+converter reconciles summary totals and every running balance before any file
+in the batch is written.
 
 T-Bank supports the text-based English `Bank Statement` / `TBANK` template.
-All converters validate statement totals before writing. Description rules live
-under `pa.sber2csv.rules`, `pa.tbank2csv.rules`, or `pa.ozon2csv.rules` in the
-configuration; the example configuration documents their shared actions.
+All converters validate statement totals before writing and reject the entire
+batch if description rules leave any `Операция` value empty. Description rules
+live under `pa.sber2csv.rules`, `pa.tbank2csv.rules`, or `pa.ozon2csv.rules` in
+the configuration; the example configuration documents their shared actions.

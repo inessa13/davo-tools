@@ -1,3 +1,4 @@
+import dataclasses
 import datetime
 import queue
 import threading
@@ -8,16 +9,34 @@ import davo.utils
 from . import conf, utils
 
 
+@dataclasses.dataclass(frozen=True)
+class TaskResult:
+    name: str
+    action: str
+    succeeded: bool
+    size: int = 0
+    exception_type: str = ""
+    exception_text: str = ""
+
+
 class _Worker(threading.Thread):
     """
     Thread executing tasks from a given tasks queue.
     """
 
-    def __init__(self, index, task_queue, cb_queue, output=None):
+    def __init__(
+        self,
+        index,
+        task_queue,
+        cb_queue,
+        result_callback,
+        output=None,
+    ):
         super().__init__()
         self.index = index
         self.task_queue = task_queue
         self.cb_queue = cb_queue
+        self.result_callback = result_callback
         self.daemon = True
         self.speed_list = []
         self.output = output
@@ -31,12 +50,36 @@ class _Worker(threading.Thread):
 
             try:
                 task.exec(worker=self)
+                size = task.size()
                 if self.cb_queue:
-                    self.cb_queue.put((task.name, 100, task.size()))
+                    self.cb_queue.put((task.name, 100, size))
             except Exception as exc:
+                self.result_callback(
+                    TaskResult(
+                        name=task.name,
+                        action=str(task),
+                        succeeded=False,
+                        exception_type=type(exc).__name__,
+                        exception_text=str(exc),
+                    )
+                )
                 utils.output_finish(
                     self.output,
-                    "Unhandled error {}: {}".format(type(exc).__name__, exc),
+                    "failed {} {}: {}: {}".format(
+                        task,
+                        task.name,
+                        type(exc).__name__,
+                        exc,
+                    ),
+                )
+            else:
+                self.result_callback(
+                    TaskResult(
+                        name=task.name,
+                        action=str(task),
+                        succeeded=True,
+                        size=size,
+                    )
                 )
 
             finally:
@@ -139,12 +182,16 @@ class _System(threading.Thread):
 
 class ThreadPool:
     def __init__(self, num_threads, auto_start=False):
+        if num_threads < 1:
+            raise ValueError("thread count must be positive")
+
         self.num_threads = num_threads
         self.cb_queue = queue.Queue()
         self.task_queue = queue.Queue()
         self.sys = None
         self.total_tasks = 0
         self.total_size = 0
+        self._results = queue.Queue()
 
         if auto_start:
             self.start()
@@ -160,14 +207,26 @@ class ThreadPool:
             )
             self.sys.start()
 
-        for index in range(1, self.num_threads):
+        worker_indexes = (
+            range(1, self.num_threads)
+            if self.num_threads > 1
+            else range(1)
+        )
+        callback_queue = self.cb_queue if self.sys is not None else None
+        for index in worker_indexes:
             worker = _Worker(
                 index=index,
                 task_queue=self.task_queue,
-                cb_queue=self.cb_queue,
+                cb_queue=callback_queue,
+                result_callback=self._results.put,
                 output=output,
             )
             worker.start()
+
+    @property
+    def results(self):
+        with self._results.mutex:
+            return list(self._results.queue)
 
     def add_task(self, task):
         self.total_tasks += 1
@@ -181,4 +240,5 @@ class ThreadPool:
         self.task_queue.join()
 
         if self.sys is not None:
+            self.cb_queue.join()
             self.sys.join(timeout=1)

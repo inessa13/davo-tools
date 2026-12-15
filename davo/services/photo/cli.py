@@ -4,6 +4,8 @@ import logging
 import logging.config
 import os
 
+from PIL import Image
+
 import davo
 import davo.utils
 import davo.version
@@ -11,6 +13,36 @@ import davo.version
 from . import helpers
 
 logger = logging.getLogger(__name__)
+
+
+def _positive_pixels(value):
+    try:
+        pixels = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            "size must be a positive integer"
+        ) from exc
+    if pixels <= 0:
+        raise argparse.ArgumentTypeError("size must be a positive integer")
+    return pixels
+
+
+def _output_format(value):
+    extension = "." + value.removeprefix(".").lower()
+    encoder = Image.registered_extensions().get(extension)
+    if encoder not in Image.SAVE:
+        raise argparse.ArgumentTypeError(f"unsupported output format: {value}")
+    return extension, encoder
+
+
+def _image_quality(value):
+    try:
+        quality = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("quality must be an integer") from exc
+    if not 0 <= quality <= 100:
+        raise argparse.ArgumentTypeError("quality must be from 0 to 100")
+    return quality
 
 
 def _form_dpi(value):
@@ -31,6 +63,16 @@ def _video_compress_height(value):
     if not 144 <= height <= 2160:
         raise argparse.ArgumentTypeError("height must be from 144 to 2160")
     return height // 2 * 2
+
+
+def _add_batch_inputs(command, dest):
+    command.add_argument(
+        dest,
+        metavar="INPUT",
+        nargs="*",
+        default=["."],
+        help="input files or directories (default: current directory)",
+    )
 
 
 def init_parser(parser=None, subparsers=None, commands=()):
@@ -207,12 +249,11 @@ def init_parser(parser=None, subparsers=None, commands=()):
     if not commands or "convert" in commands:
         cmd = subparsers.add_parser(
             "convert",
-            parents=[p_root, p_recursive, p_verbose, p_silent],
+            parents=[p_recursive, p_verbose, p_silent],
             help="convert images (PIL)",
         )
-        cmd.add_argument(
-            "-P", "--replace-pattern", default="[source]_converted.[Ext]"
-        )
+        _add_batch_inputs(cmd, "inputs")
+        cmd.add_argument("-P", "--replace-pattern")
         cmd.add_argument(
             "-R",
             "--rename-processed",
@@ -237,18 +278,51 @@ def init_parser(parser=None, subparsers=None, commands=()):
             action="store_true",
             help="overwrite only an existing default converted output",
         )
-        cmd.add_argument("-t", "--thumbnail", type=int)
+        size = cmd.add_mutually_exclusive_group()
+        size.add_argument("-t", "--thumbnail", type=int)
+        size.add_argument(
+            "-w",
+            "--width",
+            type=_positive_pixels,
+            metavar="PX",
+            help="reduce to this width while preserving proportions",
+        )
+        size.add_argument(
+            "-H",
+            "--height",
+            type=_positive_pixels,
+            metavar="PX",
+            help="reduce to this height while preserving proportions",
+        )
+        cmd.add_argument(
+            "-f",
+            "--format",
+            type=_output_format,
+            metavar="EXT",
+            help="set the output format and filename extension",
+        )
+        cmd.add_argument(
+            "-q",
+            "--quality",
+            type=_image_quality,
+            metavar="0..100",
+            help="reencode with this quality (supported by JPEG and WebP)",
+        )
         cmd.add_argument("--skip-no-exif", action="store_true")
         cmd.add_argument("--drop-alpha", action="store_true")
         cmd.set_defaults(
             func=lambda namespace: helpers.command_convert(
-                root=namespace.path,
+                root=namespace.inputs,
                 replace=namespace.replace_pattern,
                 recursive=namespace.recursive,
                 rename_processed=namespace.rename_processed,
                 dry_run=namespace.dry_run,
                 rewrite=namespace.rewrite,
                 thumbnail=namespace.thumbnail,
+                width=namespace.width,
+                height=namespace.height,
+                output_format=namespace.format,
+                quality=namespace.quality,
                 skip_no_exif=namespace.skip_no_exif,
                 drop_alpha=namespace.drop_alpha,
                 separate_dir=namespace.separate_dir,
@@ -788,6 +862,12 @@ def init_parser_clips(parser=None, subparsers=None):
         help="write compressed files as .mp4",
     )
     cmd.add_argument(
+        "-D",
+        "--separate-dir",
+        action="store_true",
+        help="mirror original filenames under ./davo_vid_compress/",
+    )
+    cmd.add_argument(
         "-R",
         "--rename-processed",
         action="store_true",
@@ -808,13 +888,14 @@ def init_parser_clips(parser=None, subparsers=None):
     cmd.add_argument(
         "-r", "--recursive", action="store_true", help="recursive scan"
     )
-    cmd.add_argument("inputs", metavar="INPUT", nargs="+")
+    _add_batch_inputs(cmd, "inputs")
     cmd.set_defaults(
         func=lambda namespace: helpers.command_clips_compress(
             inputs=namespace.inputs,
             crf=namespace.crf,
             height=namespace.height,
             mp4=namespace.mp4,
+            separate_dir=namespace.separate_dir,
             rename_processed=namespace.rename_processed,
             dry_run=namespace.dry_run,
             rewrite=namespace.rewrite,
@@ -1021,9 +1102,24 @@ def init_parser_pdf(
             parents=write_parents,
             help="pdf: compress embedded images (PyMuPDF)",
         )
-        cmd.add_argument("-o", "--out", action="store")
+        cmd.add_argument(
+            "-o",
+            "--out",
+            help="output for one explicit input file (incompatible with -D)",
+        )
         add_rename_processed(cmd)
-        add_input_argument(cmd)
+        if legacy:
+            add_input_argument(cmd, multiple=True)
+        else:
+            _add_batch_inputs(cmd, "inf")
+        cmd.add_argument(
+            "-D", "--separate-dir", action="store_true",
+            help="mirror outputs under ./davo_pdf_compress/",
+        )
+        cmd.add_argument(
+            "-r", "--recursive", action="store_true",
+            help="include PDFs in subdirectories of input directories",
+        )
         cmd.add_argument(
             "-d",
             "--dpi",
@@ -1051,6 +1147,10 @@ def init_parser_pdf(
                 "images"
             ),
         )
+        cmd.add_argument(
+            "-k", "--keep-text", action="store_true",
+            help="preserve visible text and hidden OCR",
+        )
         cmd.set_defaults(
             func=lambda namespace: helpers.command_pdf_compress(  # noqa
                 root=root(namespace),
@@ -1060,6 +1160,9 @@ def init_parser_pdf(
                 quality=namespace.quality,
                 grayscale=namespace.grayscale,
                 rebuild=True,
+                keep_text=namespace.keep_text,
+                separate_dir=namespace.separate_dir,
+                recursive=namespace.recursive,
                 rewrite=namespace.rewrite,
                 rename_processed=namespace.rename_processed,
                 verbose=namespace.verbose,

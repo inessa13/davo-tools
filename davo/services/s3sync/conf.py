@@ -61,7 +61,7 @@ def load_config(
     keepass_pwd=None,
 ):
     """Return the effective ``s3`` block from davo-tools configuration."""
-    config, _user_path, project_path = davo.utils.conf.load_davo_config(start)
+    config, _user_path, _project_path = davo.utils.conf.load_davo_config(start)
     config = config.get("s3", {})
     if not isinstance(config, dict):
         raise davo.errors.UserError("Invalid s3: expected a mapping")
@@ -73,9 +73,10 @@ def load_config(
         config = davo.utils.conf.fix_config_secrets(kp, config, mask=mask)
     elif mask:
         config = davo.utils.conf.mask_config_secrets(config)
-    if project_path:
-        config["PROJECT_ROOT"] = str(project_path.parent)
-        config["LOCAL_CONFIG"] = str(project_path)
+    s3_path = davo.utils.conf.find_project_config(start, section="s3")
+    if s3_path:
+        config["PROJECT_ROOT"] = str(s3_path.parent)
+        config["LOCAL_CONFIG"] = str(s3_path)
     else:
         config["PROJECT_ROOT"] = os.getcwd()
     return config

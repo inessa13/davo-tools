@@ -94,3 +94,23 @@ full-page rasterization.
 - OCR or text extraction
 - Automatic target file size tuning
 - Non-PDF command changes unrelated to PDF compression
+
+## Batch inputs and separate output directory
+
+- Accept one or more PDF files and directories. Expand directories in sorted
+  order, filtering extensions case-insensitively. Use `-r/--recursive` for
+  subdirectories. Resolve the input list before writing and deduplicate paths.
+- `-D/--separate-dir` mirrors paths relative to cwd under
+  `davo_pdf_compress/`, preserving basenames. Skip inputs in that tree and
+  warn about inputs outside cwd.
+- Allow `-o` only with one explicit file and without `-D`.
+- Apply the existing rewrite and processed-marker rules per file. Protect
+  every selected input from all output targets and continue after file errors.
+
+## Preserve text during raster compression
+
+With `-k/--keep-text`, retain visible PDF text and hidden OCR. Flatten the
+background to one JPEG when the page allows it. When objects overlap in
+paint order or cannot be separated safely, compress images in place. Copy
+text pages with no images. The flag applies to every input in a batch.
+The output embeds only the used glyphs for fonts that PyMuPDF can subset.

@@ -1,15 +1,26 @@
 """Personal-accounting commands."""
 
 import csv
+import os
 import re
+import tempfile
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from davo import errors
 from davo.utils import conf
 
+from . import pa_common, revolut
+
 _DATE_RE = re.compile(r"^\d{2}\.\d{2}\.\d{4}$")
 _TIME_RE = re.compile(r"^\d{2}:\d{2}$")
+_SBER_CARD_TITLES = (
+    "Выписка по платёжному счёту",
+    "Выписка по счёту дебетовой карты",
+    "Выписка по счёту кредитной карты",
+)
+_SBER_ACCOUNT_TITLE = "Выписка по счёту"
+_MOVEMENT_TITLE = "Справка о движении средств"
 _AMOUNT_RE = re.compile(r"[+-]?(?:\d{1,3}(?:[ \u00a0]\d{3})*|\d+),\d{2}")
 _FOOTER_MARKERS = (
     "дата формирования документа",
@@ -28,14 +39,25 @@ _CSV_HEADER = (
 _CSV_HEADER_WITH_ORIGINAL = _CSV_HEADER + ("Оригинал",)
 _OZON_DATE_TIME_RE = re.compile(r"^\d{2}\.\d{2}\.\d{4}\s+\d{2}:\d{2}:\d{2}$")
 _OZON_ACCOUNT_RE = re.compile(
-    r"Account number:\s*№\s*(.+?)(?:,|\s+dated\s|\n)"
+    r"(?:Account number|Номер лицевого счёта|Номер договора):\s*№\s*"
+    r"(.+?)(?:,|\s+(?:dated|открыт|от)\s|\n)"
 )
 _OZON_TOTAL_RE = re.compile(
     r"Total (deposits|withdrawals) for the period:\s*RUR\s*([\d ]+\.\d{2})"
 )
-_TBANK_ACCOUNT_RE = re.compile(r"Personal account number:\s*(\d+)")
+_OZON_TOTAL_RU_RE = re.compile(
+    r"Итого (зачислений|списаний) за период:\s*([\d ]+[.,]\d{2})\s*₽"
+)
+_OZON_TOTAL_RU_KINDS = {"зачислений": "deposits", "списаний": "withdrawals"}
+_TBANK_ACCOUNT_RE = re.compile(
+    r"(?:Personal account number|Номер лицевого счета):\s*(\d+)"
+)
+_TBANK_TOTAL_LABELS = {
+    "income": ("Replenishment:", "Пополнения:"),
+    "expense": ("Expenses:", "Расходы:"),
+}
 _TBANK_AMOUNT_RE = re.compile(
-    r"[+-]?(?:\d{1,3}(?:[ \u00a0]\d{3})*|\d+)\.\d{2}"
+    r"[+-]?(?:\d{1,3}(?:[ \u00a0]\d{3})*|\d+)[.,]\d{2}"
 )
 
 
@@ -113,11 +135,11 @@ def _table_start(words):
     """Find the first operation line on a first or continuation page."""
     captions = [word[1] for word in words if word[4] == "Расшифровка"]
     if captions:
-        return max(captions) + 40
+        return max(captions) + 30
     headings = [
         word[1] for word in words if word[4] == "ДАТА" and word[0] < 100
     ]
-    return max(headings) + 40 if headings else None
+    return max(headings) + 30 if headings else None
 
 
 def _table_end(words, table_start):
@@ -158,6 +180,9 @@ def _card_rows(page):
         ]
         if not dates or not descriptions:
             raise errors.UserError("Incomplete card operation in PDF")
+        source_category = _join_words(
+            [word for word in descriptions if abs(word[1] - start) < 4]
+        )
         raw = _join_words(descriptions).replace("\n", " ")
         amount_words = [
             word
@@ -169,6 +194,7 @@ def _card_rows(page):
                 dates[0],
                 times[0] if times else "00:00",
                 codes[0] if codes else "",
+                source_category,
                 raw,
                 _normalised_amount(_join_words(amount_words)),
             )
@@ -211,6 +237,7 @@ def _account_rows(page):
                     and _DATE_RE.match(word[4])
                 ),
                 "00:00",
+                "",
                 "",
                 raw,
                 _normalised_amount(_join_words(amount_words)),
@@ -332,15 +359,8 @@ def _parse_statement(path, rules, original_comment=True):
         ) from exc
     with document:
         first_text = document[0].get_text()
-        card = any(
-            title in first_text
-            for title in (
-                "Выписка по платёжному счёту",
-                "Выписка по счёту дебетовой карты",
-                "Выписка по счёту кредитной карты",
-            )
-        )
-        account = "Выписка по счёту" in first_text and not card
+        card = any(title in first_text for title in _SBER_CARD_TITLES)
+        account = _SBER_ACCOUNT_TITLE in first_text and not card
         if not card and not account:
             raise errors.UserError(
                 "Not a supported Sber statement: {}".format(path)
@@ -372,8 +392,10 @@ def _parse_statement(path, rules, original_comment=True):
             )
         )
     result = []
-    for date, time, code, raw, amount in parsed:
+    for date, time, code, source_category, raw, amount in parsed:
         place, category, operation = _apply_rules(raw, rules)
+        if not operation and source_category:
+            operation = source_category
         result.append(
             (
                 "{} {}:00".format(date, time),
@@ -392,12 +414,14 @@ def _format_amount(value):
     return "{:,.2f}".format(value).replace(",", " ")
 
 
-def _tbank_table_start(words):
+def _tbank_table_start(words, russian=False):
     """Return the first operation line below the T-Bank table heading."""
+    label = "Дата" if russian else "Date"
+    y_min = 250 if russian else 300
     headings = [
         word[1]
         for word in words
-        if word[4] == "Date" and word[0] < 100 and word[1] > 300
+        if word[4] == label and word[0] < 100 and word[1] > y_min
     ]
     return max(headings) + 25 if headings else None
 
@@ -418,7 +442,12 @@ def _tbank_normalised_amount(value):
             "Missing T-Bank operation amount: {}".format(value)
         )
     try:
-        amount = Decimal(match.group().replace("\u00a0", "").replace(" ", ""))
+        amount = Decimal(
+            match.group()
+            .replace("\u00a0", "")
+            .replace(" ", "")
+            .replace(",", ".")
+        )
     except InvalidOperation as exc:
         raise errors.UserError(
             "Invalid T-Bank operation amount: {}".format(value)
@@ -426,10 +455,10 @@ def _tbank_normalised_amount(value):
     return -abs(amount) if value.lstrip().startswith("+") else abs(amount)
 
 
-def _tbank_page_rows(page):
-    """Extract operations from the fixed-column English T-Bank statement."""
+def _tbank_page_rows(page, russian=False):
+    """Extract operations from the fixed-column T-Bank statement table."""
     words = page.get_text("words", sort=True)
-    table_start = _tbank_table_start(words)
+    table_start = _tbank_table_start(words, russian)
     if table_start is None:
         return []
     starts = [
@@ -476,20 +505,20 @@ def _tbank_totals(page):
     """Read Replenishment and Expenses totals from a T-Bank statement."""
     words = page.get_text("words", sort=True)
     totals = {}
-    for label in ("Replenishment:", "Expenses:"):
-        matches = [word for word in words if word[4] == label]
+    for key, labels in _TBANK_TOTAL_LABELS.items():
+        matches = [word for word in words if word[4] in labels]
         if len(matches) != 1:
             continue
-        totals[label] = abs(
+        totals[key] = abs(
             _amount(_line_words(words, matches[0][1], x0=100))
         )
-    if set(totals) != {"Replenishment:", "Expenses:"}:
+    if set(totals) != {"income", "expense"}:
         raise errors.UserError("Incomplete totals in T-Bank statement")
-    return totals["Replenishment:"], totals["Expenses:"]
+    return totals["income"], totals["expense"]
 
 
 def _parse_tbank_statement(path, rules, original_comment=False):
-    """Parse one English T-Bank Bank Statement."""
+    """Parse one T-Bank Bank Statement (English or Russian)."""
     try:
         import fitz  # pylint: disable=import-outside-toplevel
     except ImportError as exc:
@@ -504,17 +533,16 @@ def _parse_tbank_statement(path, rules, original_comment=False):
         ) from exc
     with document:
         first_text = document[0].get_text()
-        if (
-            "Bank Statement" not in first_text
-            or "TBANK" not in first_text
-        ):
+        russian = _MOVEMENT_TITLE in first_text
+        english = "Bank Statement" in first_text and "TBANK" in first_text
+        if not russian and not english:
             raise errors.UserError(
                 "Not a supported T-Bank statement: {}".format(path)
             )
         _tbank_account(document[0])
         parsed = []
         for page in document:
-            parsed.extend(_tbank_page_rows(page))
+            parsed.extend(_tbank_page_rows(page, russian))
         income, expense = _tbank_totals(document[-1])
     if not parsed:
         raise errors.UserError(
@@ -552,15 +580,16 @@ def _parse_tbank_statement(path, rules, original_comment=False):
 
 
 def _ozon_amount(value):
-    """Parse an Ozon amount such as ``- RUR 2 728.52``."""
-    match = re.search(r"([+-])\s*RUR\s*([\d ]+\.\d{2})", value)
+    """Parse an Ozon amount such as ``- RUR 2 728.52`` or ``- 931.37 ₽``."""
+    match = re.search(
+        r"([+-])\s*(?:RUR\s*)?([\d ]+[.,]\d{2})\s*(?:₽)?", value
+    )
     if match is None:
         raise errors.UserError(
             "Missing Ozon operation amount: {}".format(value)
         )
-    return Decimal(match.group(2).replace(" ", "")) * (
-        1 if match.group(1) == "+" else -1
-    )
+    raw = match.group(2).replace(" ", "").replace(",", ".")
+    return Decimal(raw) * (1 if match.group(1) == "+" else -1)
 
 
 def _ozon_account(page):
@@ -570,17 +599,38 @@ def _ozon_account(page):
     return match.group(1).strip()
 
 
+def _ozon_table_start(words):
+    """Return the first row below the Ozon table heading, if present.
+
+    Account/period metadata above the table can itself contain a stray
+    ``dd.mm.yyyy`` date in the date column's x-range (seen in the Russian
+    "Справка о движении средств" layout), so rows are only accepted once
+    the real table heading has been found.
+    """
+    headers = [
+        word[1]
+        for word in words
+        if word[4] in ("Document", "Документ") and 145 <= word[0] < 220
+    ]
+    return min(headers) + 10 if headers else None
+
+
 def _ozon_page_rows(page):
     """Extract Ozon table rows, using its fixed four-column layout."""
     words = page.get_text("words", sort=True)
+    table_start = _ozon_table_start(words)
     starts = [
         word[1]
         for word in words
-        if word[0] < 145 and _DATE_RE.match(word[4])
+        if word[0] < 145
+        and (table_start is None or word[1] >= table_start)
+        and _DATE_RE.match(word[4])
     ]
     rows = []
     total_positions = [
-        word[1] for word in words if word[4] == "Total" and word[0] < 150
+        word[1]
+        for word in words
+        if word[4] in ("Total", "Итого") and word[0] < 150
     ]
     table_end = min(total_positions, default=float("inf"))
     for index, start in enumerate(starts):
@@ -613,10 +663,19 @@ def _ozon_page_rows(page):
 
 
 def _ozon_totals(page):
+    text = page.get_text()
     values = {
         kind: Decimal(amount.replace(" ", ""))
-        for kind, amount in _OZON_TOTAL_RE.findall(page.get_text())
+        for kind, amount in _OZON_TOTAL_RE.findall(text)
     }
+    values.update(
+        {
+            _OZON_TOTAL_RU_KINDS[kind]: Decimal(
+                amount.replace(" ", "").replace(",", ".")
+            )
+            for kind, amount in _OZON_TOTAL_RU_RE.findall(text)
+        }
+    )
     if not values:
         return None
     if set(values) != {"deposits", "withdrawals"}:
@@ -625,7 +684,7 @@ def _ozon_totals(page):
 
 
 def _parse_ozon_statement(path, rules, original_comment=False):
-    """Parse all Ozon Operations Statements contained in one PDF."""
+    """Parse all Ozon statements (English or Russian) in one PDF."""
     try:
         import fitz  # pylint: disable=import-outside-toplevel
     except ImportError as exc:
@@ -645,7 +704,10 @@ def _parse_ozon_statement(path, rules, original_comment=False):
     with document:
         for page in document:
             text = page.get_text()
-            if "Operations Statement" in text:
+            if (
+                "Operations Statement" in text
+                or _MOVEMENT_TITLE in text
+            ):
                 if active_account is not None:
                     raise errors.UserError("Missing totals in Ozon statement")
                 active_account = _ozon_account(page)
@@ -702,27 +764,27 @@ def _parse_ozon_statement(path, rules, original_comment=False):
     return result
 
 
-def _input_pdfs(paths):
-    result = []
-    for value in paths:
-        path = Path(value).expanduser()
-        if path.is_dir():
-            result.extend(
-                sorted(
-                    item
-                    for item in path.iterdir()
-                    if item.is_file() and item.suffix.lower() == ".pdf"
+_input_pdfs = pa_common.input_pdfs
+
+
+def _validate_operations(plan):
+    """Reject planned CSV rows whose operation is empty."""
+    invalid = []
+    for source, _target, rows in plan:
+        for row in rows:
+            operation = row[3]
+            if not operation or not operation.strip():
+                invalid.append(
+                    "path={!r}, date={!r}, external_id={!r}".format(
+                        str(source), row[0], row[1]
+                    )
                 )
+    if invalid:
+        raise errors.UserError(
+            "Empty operations are not allowed:\n- {}".format(
+                "\n- ".join(invalid)
             )
-        elif path.is_file():
-            if path.suffix.lower() != ".pdf":
-                raise errors.UserError("Input is not a PDF: {}".format(path))
-            result.append(path)
-        else:
-            raise errors.UserError("Missing input: {}".format(path))
-    if not result:
-        raise errors.UserError("No PDF files found")
-    return result
+        )
 
 
 def command_sber2csv(  # pylint: disable=too-many-positional-arguments
@@ -738,41 +800,26 @@ def command_sber2csv(  # pylint: disable=too-many-positional-arguments
     if out_path and len(inputs) != 1:
         raise errors.UserError("-o/--out requires exactly one PDF input")
     rules = _load_sber2csv_config(Path.cwd())
-    plan = []
-    targets = set()
-    explicit = Path(out_path).expanduser() if out_path else None
-    requested = {Path(value).expanduser() for value in paths}
-    for source in inputs:
-        try:
-            rows = _parse_statement(
-                source,
-                rules,
-                original_comment=True,
-            )
-        except errors.UserError as exc:
-            if source in requested or not str(exc).startswith(
-                "Not a supported"
-            ):
-                raise
-            if verbose:
-                print("skip unsupported PDF: {}".format(source))
-            continue
-        target = explicit or source.with_name(source.stem + ".csv")
-        if target in targets:
-            raise errors.UserError(
-                "Duplicate output target: {}".format(target)
-            )
-        if target.exists() and (explicit or not rewrite):
-            raise errors.UserError("Output already exists: {}".format(target))
-        plan.append((target, rows))
-        targets.add(target)
+    plan = pa_common.conversion_plan(
+        inputs,
+        paths,
+        out_path=out_path,
+        rewrite=rewrite,
+        verbose=verbose,
+        parser=lambda source: _parse_statement(
+            source,
+            rules,
+            original_comment=True,
+        ),
+    )
     if not plan:
         raise errors.UserError("No supported Sber statements found")
+    _validate_operations(plan)
     if dry_run:
-        for target, _rows in plan:
+        for _source, target, _rows in plan:
             print(target)
         return
-    for target, rows in plan:
+    for _source, target, rows in plan:
         with target.open("w", encoding="utf-8-sig", newline="") as file:
             writer = csv.writer(file)
             writer.writerow(
@@ -800,39 +847,24 @@ def command_tbank2csv(  # pylint: disable=too-many-positional-arguments
     if out_path and len(inputs) != 1:
         raise errors.UserError("-o/--out requires exactly one PDF input")
     rules = _load_tbank2csv_config(Path.cwd())
-    plan = []
-    targets = set()
-    explicit = Path(out_path).expanduser() if out_path else None
-    requested = {Path(value).expanduser() for value in paths}
-    for source in inputs:
-        try:
-            rows = _parse_tbank_statement(
-                source, rules, original_comment=original_comment
-            )
-        except errors.UserError as exc:
-            if source in requested or not str(exc).startswith(
-                "Not a supported"
-            ):
-                raise
-            if verbose:
-                print("skip unsupported PDF: {}".format(source))
-            continue
-        target = explicit or source.with_name(source.stem + ".csv")
-        if target in targets:
-            raise errors.UserError(
-                "Duplicate output target: {}".format(target)
-            )
-        if target.exists() and (explicit or not rewrite):
-            raise errors.UserError("Output already exists: {}".format(target))
-        plan.append((target, rows))
-        targets.add(target)
+    plan = pa_common.conversion_plan(
+        inputs,
+        paths,
+        out_path=out_path,
+        rewrite=rewrite,
+        verbose=verbose,
+        parser=lambda source: _parse_tbank_statement(
+            source, rules, original_comment=original_comment
+        ),
+    )
     if not plan:
         raise errors.UserError("No supported T-Bank statements found")
+    _validate_operations(plan)
     if dry_run:
-        for target, _rows in plan:
+        for _source, target, _rows in plan:
             print(target)
         return
-    for target, rows in plan:
+    for _source, target, rows in plan:
         with target.open("w", encoding="utf-8-sig", newline="") as file:
             writer = csv.writer(file)
             writer.writerow(
@@ -852,39 +884,24 @@ def command_ozon2csv(  # pylint: disable=too-many-positional-arguments
     if out_path and len(inputs) != 1:
         raise errors.UserError("-o/--out requires exactly one PDF input")
     rules = _load_ozon2csv_config(Path.cwd())
-    plan = []
-    targets = set()
-    explicit = Path(out_path).expanduser() if out_path else None
-    requested = {Path(value).expanduser() for value in paths}
-    for source in inputs:
-        try:
-            rows = _parse_ozon_statement(
-                source, rules, original_comment=original_comment
-            )
-        except errors.UserError as exc:
-            if source in requested or not str(exc).startswith(
-                "Not a supported"
-            ):
-                raise
-            if verbose:
-                print("skip unsupported PDF: {}".format(source))
-            continue
-        target = explicit or source.with_name(source.stem + ".csv")
-        if target in targets:
-            raise errors.UserError(
-                "Duplicate output target: {}".format(target)
-            )
-        if target.exists() and (explicit or not rewrite):
-            raise errors.UserError("Output already exists: {}".format(target))
-        plan.append((target, rows))
-        targets.add(target)
+    plan = pa_common.conversion_plan(
+        inputs,
+        paths,
+        out_path=out_path,
+        rewrite=rewrite,
+        verbose=verbose,
+        parser=lambda source: _parse_ozon_statement(
+            source, rules, original_comment=original_comment
+        ),
+    )
     if not plan:
         raise errors.UserError("No supported Ozon statements found")
+    _validate_operations(plan)
     if dry_run:
-        for target, _rows in plan:
+        for _source, target, _rows in plan:
             print(target)
         return
-    for target, rows in plan:
+    for _source, target, rows in plan:
         with target.open("w", encoding="utf-8-sig", newline="") as file:
             writer = csv.writer(file)
             writer.writerow(
@@ -893,3 +910,74 @@ def command_ozon2csv(  # pylint: disable=too-many-positional-arguments
                 else _CSV_HEADER
             )
             writer.writerows(rows)
+
+
+command_revo2csv = revolut.command
+
+
+def _is_ozon_header(text):
+    return "Operations Statement" in text or (
+        _MOVEMENT_TITLE in text and _OZON_ACCOUNT_RE.search(text)
+    )
+
+
+def _detect_bank(document):
+    if document.needs_pass:
+        raise errors.UserError("The PDF is password protected")
+    if not document.is_pdf or not document.page_count:
+        raise errors.UserError("Expected a non-empty PDF statement")
+    page = document[0]
+    text = page.get_text()
+    words = " ".join(word[4] for word in page.get_text("words", sort=True))
+    matches = []
+    sber_titles = (*_SBER_CARD_TITLES, _SBER_ACCOUNT_TITLE)
+    if any(title in text for title in sber_titles):
+        matches.append("sber")
+    if ("Bank Statement" in text and "TBANK" in text) or (
+        _MOVEMENT_TITLE in text and _TBANK_ACCOUNT_RE.search(text)
+    ):
+        matches.append("tbank")
+    if revolut.statement_languages(f"{text}\n{words}"):
+        matches.append("revolut")
+    if _is_ozon_header(text) or (
+        not matches and any(
+            _is_ozon_header(document[i].get_text())
+            for i in range(1, len(document))
+        )
+    ):
+        matches.append("ozon")
+    if len(matches) != 1:
+        raise errors.UserError("Unknown or ambiguous bank statement template")
+    return matches[0]
+
+
+def command_pdf2csv(path, out_path):
+    """Convert one detected bank statement and return its bank key."""
+    try:
+        import fitz  # pylint: disable=import-outside-toplevel
+    except ImportError as exc:
+        raise errors.UserError("PyMuPDF is required for bank PDFs") from exc
+
+    source, target = Path(path), Path(out_path)
+    if not source.is_file() or source.suffix.lower() != ".pdf":
+        raise errors.UserError("Expected one PDF file")
+    if target.exists():
+        raise errors.UserError(f"Output already exists: {target}")
+    converters = {
+        "sber": command_sber2csv,
+        "tbank": command_tbank2csv,
+        "ozon": command_ozon2csv,
+        "revolut": command_revo2csv,
+    }
+    try:
+        with fitz.open(source) as document:
+            bank = _detect_bank(document)
+        with tempfile.TemporaryDirectory(dir=target.parent) as staging:
+            converted = Path(staging) / "statement.csv"
+            converters[bank]([source], out_path=converted)
+            os.link(converted, target)
+    except errors.UserError:
+        raise
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise errors.UserError(f"Cannot convert PDF: {exc}") from exc
+    return bank

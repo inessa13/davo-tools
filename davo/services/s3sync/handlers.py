@@ -1,8 +1,8 @@
+import dataclasses
 import datetime
 import logging
 import os
 import pprint
-import re
 import time
 
 import reprint
@@ -11,23 +11,20 @@ import yaml
 import davo.utils
 from davo import constants, errors, settings
 
-from . import cache, conf, const, tasks, utils, workers
+from . import cache, conf, const, key_normalization, tasks, utils, workers
 
 logger = logging.getLogger(__name__)
 
 _CONFIRM_PERMANENT = {}
-_MD5_ETAG_RE = re.compile(r"[0-9a-fA-F]{32}")
 
 
-def _normalise_md5_etag(etag):
-    """Return a normalised MD5 ETag, or ``None`` when it is not one."""
-    if etag and etag.startswith('"') and etag.endswith('"'):
-        etag = etag[1:-1]
-
-    if etag and _MD5_ETAG_RE.fullmatch(etag):
-        return etag.lower()
-
-    return None
+@dataclasses.dataclass(frozen=True)
+class UpdateSummary:
+    succeeded: int
+    failed: int
+    skipped: int
+    size: int
+    failures: tuple
 
 
 def _diff_display_lines(files, all_files, root_key="", verbose=False):
@@ -35,7 +32,9 @@ def _diff_display_lines(files, all_files, root_key="", verbose=False):
     if verbose:
         return [
             "{} {} {}".format(
-                data["state"], key, ", ".join(data.get("comment", []))
+                data["state"],
+                data.get("display_name", key),
+                ", ".join(data.get("comment", [])),
             )
             for key, data in files.items()
         ]
@@ -102,7 +101,9 @@ def _diff_display_lines(files, all_files, root_key="", verbose=False):
 
         lines.append(
             "{} {} {}".format(
-                data["state"], key, ", ".join(data.get("comment", []))
+                data["state"],
+                data.get("display_name", key),
+                ", ".join(data.get("comment", [])),
             )
         )
 
@@ -111,7 +112,7 @@ def _diff_display_lines(files, all_files, root_key="", verbose=False):
 
 def on_config(namespace):
     if namespace.local:
-        config_path = davo.utils.conf.find_project_config()
+        config_path = davo.utils.conf.find_project_config(section="s3")
         if not config_path:
             raise errors.UserError("Local config not found")
         print("{}:".format(config_path))
@@ -175,8 +176,9 @@ def on_list_buckets(_namespace):
     conf.init()
 
     conn = utils.connect_host()
-    for bucket in conn.get_all_buckets():
-        logger.info(bucket.name)
+    for page in conn.get_paginator("list_buckets").paginate():
+        for bucket in page.get("Buckets", ()):
+            logger.info(bucket["Name"])
 
 
 def on_diff(namespace, print_details=True):
@@ -194,6 +196,7 @@ def on_diff(namespace, print_details=True):
     path = os.path.abspath(namespace.path)
 
     src_files = []
+    local_files = {}
     it = utils.iter_local_path(
         path=path,
         recursive=namespace.recursive,
@@ -207,14 +210,21 @@ def on_diff(namespace, print_details=True):
         if not utils.check_file_type(file_path, namespace.file_types):
             continue
 
-        key = utils.file_key(file_path)
-        if namespace.ignore_case:
-            key = key.lower()
+        local_name = utils.file_key(file_path)
+        key = key_normalization.comparison_key(
+            local_name, namespace.ignore_case
+        )
 
-        if key == conf.get("CACHE_FILE_NAME"):
+        if local_name == conf.get("CACHE_FILE_NAME"):
             continue
 
-        src_files.append((key, file_path))
+        if key in local_files:
+            raise errors.UserError(
+                "Local paths have the same normalized identity: {!r} and "
+                "{!r}".format(local_files[key], file_path)
+            )
+        local_files[key] = file_path
+        src_files.append((key, local_name, file_path))
 
     logger.info("%d local objects", len(src_files))
 
@@ -222,7 +232,8 @@ def on_diff(namespace, print_details=True):
 
     if not namespace.no_cache:
         cache.cache.init()
-        if not cache.cache.total():
+        bucket.local_cache = cache.cache
+        if cache.cache.needs_full_refresh():
             logger.info("updating cache...")
             utils.update_cache(bucket)
 
@@ -232,8 +243,10 @@ def on_diff(namespace, print_details=True):
         recursive=namespace.recursive,
         cached=not namespace.no_cache,
         depth=namespace.depth,
+        include_non_nfc=True,
     )
 
+    legacy_names = []
     for file_ in ls_remote:
         if davo.utils.path.is_excluded(file_.name, conf.get("IGNORE")):
             continue
@@ -241,20 +254,39 @@ def on_diff(namespace, print_details=True):
         if not utils.check_file_type(file_.name, namespace.file_types):
             continue
 
-        key = file_.name
-        if namespace.ignore_case:
-            key = key.lower()
+        if not key_normalization.is_nfc(file_.name):
+            legacy_names.append(file_.name)
+            continue
+
+        key = key_normalization.comparison_key(
+            file_.name, namespace.ignore_case
+        )
+        if key in remote_files:
+            raise errors.UserError(
+                "Remote keys have the same normalized identity: {!r} and "
+                "{!r}".format(remote_files[key]["name"], file_.name)
+            )
 
         remote_files[key] = dict(
             key=file_,
             name=file_.name,
+            display_name=file_.name,
             size=file_.size,
             modified=file_.last_modified,
-            md5=_normalise_md5_etag(file_.etag),
+            md5=key_normalization.md5_etag(file_.etag),
             etag=file_.etag,
             state=constants.STATE_LOCAL_MISSING,
             comment=[],
             local_path=utils.file_path(file_.name),
+        )
+
+    if legacy_names:
+        names = ", ".join(repr(name) for name in legacy_names[:3])
+        if len(legacy_names) > 3:
+            names += ", ..."
+        raise errors.UserError(
+            "Non-NFC S3 keys found: {}. Run `davo s3 unicode fix` "
+            "before syncing.".format(names)
         )
 
     if not namespace.no_cache:
@@ -266,13 +298,14 @@ def on_diff(namespace, print_details=True):
         return None
 
     logger.info("comparing...")
-    for key, f_path in src_files:
+    for key, local_name, f_path in src_files:
         stat = os.stat(f_path)
 
         if key in remote_files:
             equal = True
             remote = remote_files[key]
             remote["local_path"] = f_path
+            remote["local_name"] = local_name
 
             if stat.st_size != remote["size"]:
                 equal = False
@@ -346,6 +379,8 @@ def on_diff(namespace, print_details=True):
                 continue
 
             remote_files[key] = dict(
+                display_name=local_name,
+                local_name=local_name,
                 local_size=stat.st_size,
                 local_path=f_path,
                 modified=stat.st_mtime,
@@ -375,12 +410,15 @@ def on_diff(namespace, print_details=True):
                     continue
                 if namespace.md5 and data["md5"] != new_data["md5"]:
                     continue
-                remote_files[name].update(
+                data.update(
                     state=constants.STATE_RENAMED,
-                    local_name=key,
+                    local_name=new_data["local_name"],
+                    local_path=new_data["local_path"],
                     local_size=new_data["local_size"],
                 )
-                remote_files[name]["comment"].append("new: {0}".format(key))
+                data["comment"].append(
+                    "new: {0}".format(new_data["local_name"])
+                )
                 to_del.append(key)
                 break
 
@@ -411,46 +449,52 @@ def on_update(namespace):
     conf.init()
     if namespace.threads:
         conf.option("THREAD_MAX_COUNT", value=namespace.threads)
+    if conf.get("THREAD_MAX_COUNT") < 1:
+        raise errors.UserError("thread count must be positive")
 
     bucket, files = on_diff(namespace, print_details=False)
     if not files:
         logger.error("no changes")
-        return
+        return UpdateSummary(0, 0, 0, 0, ())
 
     logger.info("processing...")
 
     _t = time.time()
-    processed, size = 0, 0
+    summary = UpdateSummary(0, 0, len(files), 0, ())
 
     try:
-        processed, size = _update(bucket, files, namespace)
+        summary = _update(bucket, files, namespace)
     finally:
         delta = time.time() - _t
         if delta:
-            speed = davo.utils.format.humanize_speed(size / delta)
+            speed = davo.utils.format.humanize_speed(summary.size / delta)
             logger.info("average speed: %s", speed)
 
         logger.info(
-            "%d actions processed, %d skipped",
-            processed,
-            len(files.keys()) - processed,
+            "%d actions succeeded, %d failed, %d skipped",
+            summary.succeeded,
+            summary.failed,
+            summary.skipped,
         )
+
+    if summary.failed:
+        raise SystemExit(1)
+
+    return summary
 
 
 def _update(bucket, files, namespace):
-    processed = 0
-    size = 0
-
     pool = workers.ThreadPool(conf.get("THREAD_MAX_COUNT"))
+    scheduled = 0
 
     for name, data in files.items():
         action = None
+        display_name = data.get("display_name", name)
 
         if data["state"] == constants.STATE_EQUAL:
-            processed += 1
             continue
 
-        elif data["state"] == constants.STATE_LOCAL_NEW:
+        if data["state"] == constants.STATE_LOCAL_NEW:
             if namespace.upload:
                 action = tasks.Upload()
             elif namespace.delete_local:
@@ -459,12 +503,11 @@ def _update(bucket, files, namespace):
                 continue
             else:
                 act = _confirm_update(
-                    name, data, tasks.Upload(), tasks.DeleteLocal()
+                    display_name, data, tasks.Upload(), tasks.DeleteLocal()
                 )
                 if act == "n":
                     continue
-                else:
-                    action = act
+                action = act
 
         elif data["state"] == constants.STATE_LOCAL_MISSING:
             if namespace.download:
@@ -475,7 +518,10 @@ def _update(bucket, files, namespace):
                 continue
             else:
                 act = _confirm_update(
-                    name, data, tasks.Download(), tasks.DeleteRemote()
+                    display_name,
+                    data,
+                    tasks.Download(),
+                    tasks.DeleteRemote(),
                 )
 
                 if act == "n":
@@ -483,21 +529,41 @@ def _update(bucket, files, namespace):
                 action = act
 
         elif data["state"] == constants.STATE_RENAMED:
-            if _check(name, data, namespace.quiet, namespace.rename_remote):
+            if _check(
+                display_name,
+                data,
+                namespace.quiet,
+                namespace.rename_remote,
+            ):
                 action = tasks.RenameRemote()
-            elif _check(name, data, namespace.quiet, namespace.rename_local):
+            elif _check(
+                display_name,
+                data,
+                namespace.quiet,
+                namespace.rename_local,
+            ):
                 action = tasks.RenameLocal()
             else:
                 continue
 
         elif data["state"] == constants.STATE_LOCAL_NEWER:
-            if _check(name, data, namespace.quiet, namespace.replace_upload):
+            if _check(
+                display_name,
+                data,
+                namespace.quiet,
+                namespace.replace_upload,
+            ):
                 action = tasks.ReplaceUpload()
             else:
                 continue
 
         elif data["state"] == constants.STATE_LOCAL_OLDER:
-            if _check(name, data, namespace.quiet, namespace.replace_download):
+            if _check(
+                display_name,
+                data,
+                namespace.quiet,
+                namespace.replace_download,
+            ):
                 action = tasks.Download()
             else:
                 continue
@@ -505,15 +571,13 @@ def _update(bucket, files, namespace):
         if not action:
             logging.error("Unknown action")
             continue
-        pool.add_task(action.init(bucket, name, data))
-        processed += 1
+        task_name = data.get("local_name", display_name)
+        if not isinstance(action, (tasks.Upload, tasks.RenameRemote)):
+            task_name = display_name
+        pool.add_task(action.init(bucket, task_name, data))
+        scheduled += 1
 
-        if isinstance(action, tasks.Download):
-            size += data.get("size") or 0
-        elif isinstance(action, (tasks.Upload, tasks.ReplaceUpload)):
-            size += data.get("local_size") or 0
-
-        if processed >= namespace.limit > 0:
+        if scheduled >= namespace.limit > 0:
             logger.info("list limit reached!")
             break
 
@@ -521,7 +585,17 @@ def _update(bucket, files, namespace):
         pool.start(output)
         pool.join()
 
-    return processed, size
+    succeeded = tuple(result for result in pool.results if result.succeeded)
+    failures = tuple(
+        result for result in pool.results if not result.succeeded
+    )
+    return UpdateSummary(
+        succeeded=len(succeeded),
+        failed=len(failures),
+        skipped=len(files) - len(pool.results),
+        size=sum(result.size for result in succeeded),
+        failures=failures,
+    )
 
 
 def _check(name, data, quiet, confirm):
@@ -563,10 +637,96 @@ def _confirm_update(name, data, *values):
     return values_map[input_data[0]]
 
 
-def on_cache_update(_namespace):
+def on_cache_update(namespace):
     conf.init()
-    cache.cache.init()
+    prefix = utils.cache_update_prefix(namespace.path)
     bucket = utils.connect_bucket()
-    with reprint.output() as output:
-        utils.update_cache(bucket, reprint=output)
-    logger.info("cached %d remote objects", cache.cache.total())
+    cache.cache.init()
+    try:
+        count = utils.update_cache(bucket, prefix=prefix, show_progress=True)
+    finally:
+        cache.cache.close()
+    logger.info("cached %d remote objects", count)
+
+
+def on_unicode_check(namespace):
+    _unicode_audit(namespace, repair=False)
+
+
+def on_unicode_fix(namespace):
+    _unicode_audit(namespace, repair=True)
+
+
+def _unicode_audit(namespace, repair):
+    conf.init()
+    bucket = utils.connect_bucket()
+    if not bucket:
+        raise errors.UserError("missing bucket")
+
+    keys = list(
+        utils.iter_remote_path(
+            bucket,
+            namespace.path,
+            recursive=True,
+            cached=False,
+            include_non_nfc=True,
+        )
+    )
+    issues = key_normalization.audit_keys(keys)
+
+    if not issues:
+        logger.info("no non-NFC S3 keys found")
+        return
+
+    changed = False
+    unresolved = []
+    for issue in issues:
+        logger.info(
+            "%s: %s -> %s",
+            issue.status,
+            ", ".join(repr(name) for name in issue.names),
+            issue.canonical_name,
+        )
+        if not repair:
+            continue
+
+        outcome = key_normalization.repair_issue(
+            bucket,
+            conf.get("BUCKET"),
+            issue,
+        )
+        changed = changed or outcome.changed
+        if outcome.resolved:
+            logger.info("fixed: %s", issue.canonical_name)
+        else:
+            unresolved.append(outcome)
+            logger.error(
+                "not fixed: %s: %s",
+                issue.canonical_name,
+                outcome.message,
+            )
+
+    if changed:
+        _invalidate_cache()
+
+    if not repair:
+        logger.error("found %d Unicode key issue(s)", len(issues))
+        raise SystemExit(1)
+
+    logger.info(
+        "Unicode repair complete: %d fixed, %d unresolved",
+        len(issues) - len(unresolved),
+        len(unresolved),
+    )
+    if unresolved:
+        raise SystemExit(1)
+
+
+def _invalidate_cache():
+    local_cache = cache.Cache()
+    local_cache.init()
+    try:
+        local_cache.clear()
+        local_cache.flush()
+    finally:
+        local_cache.close()

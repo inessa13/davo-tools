@@ -404,6 +404,46 @@ def _clips_compress_inputs(inputs, recursive=False):
     return files
 
 
+def _clips_compress_paths(sources, mp4, separate_dir):
+    """Pair each selected video with its output, in input order."""
+    if not separate_dir:
+        for source in sources:
+            stem, extension = os.path.splitext(source)
+            yield source, f"{stem}_compressed{'.mp4' if mp4 else extension}"
+        return
+
+    cwd = os.getcwd()
+    output_root = davo.utils.path.command_output_dir("vid", "compress", cwd)
+    real_root = os.path.realpath(output_root)
+    claimed = set()
+    for source in sources:
+        real_source = os.path.realpath(source)
+        if (
+            davo.utils.path.is_under(source, output_root)
+            or davo.utils.path.is_under(real_source, real_root)
+        ):
+            continue
+        output = davo.utils.path.mirrored_under(source, output_root, cwd)
+        if output is None or not davo.utils.path.is_under(real_source, cwd):
+            logger.warning("source outside cwd, skipped: %s", source)
+            continue
+        if mp4:
+            output = os.path.splitext(output)[0] + ".mp4"
+        key = os.path.normcase(os.path.realpath(output))
+        if not davo.utils.path.is_under(key, real_root):
+            logger.warning(
+                "output outside separate directory, skipped: %s", output
+            )
+            continue
+        if key in claimed:
+            logger.warning(
+                "%s: output already selected, skipped: %s", source, output
+            )
+            continue
+        claimed.add(key)
+        yield source, output
+
+
 def command_clips_compress(
     inputs: list[str],
     crf: int = 23,
@@ -413,12 +453,16 @@ def command_clips_compress(
     rewrite: bool = False,
     recursive: bool = False,
     rename_processed: bool = False,
+    *,
+    separate_dir: bool = False,
 ):
     """Compress selected videos, continuing after individual failures."""
     successful_sizes = []
-    for input_file in _clips_compress_inputs(inputs, recursive=recursive):
+    sources = _clips_compress_inputs(inputs, recursive=recursive)
+    for input_file, output_file in _clips_compress_paths(
+        sources, mp4, separate_dir
+    ):
         stem, extension = os.path.splitext(input_file)
-        output_file = f"{stem}_compressed{'.mp4' if mp4 else extension}"
         processed_file = f"{stem}_processed{extension}"
         if rename_processed and (
             stem.endswith("_processed")
@@ -436,6 +480,13 @@ def command_clips_compress(
         if os.path.exists(output_file) and not rewrite:
             logger.info("%s: exists", input_file)
             continue
+
+        if separate_dir and not dry_run:
+            try:
+                os.makedirs(os.path.dirname(output_file), exist_ok=True)
+            except OSError as exc:
+                logger.error("%s: failed: %s", input_file, exc)
+                continue
 
         command = clients.run_ffmpeg(
             input_file,
@@ -598,6 +649,46 @@ def command_search_duplicates(root, md5, recursive, verbose):
 _CONVERT_REPLACE_DEFAULT = "[source]_converted.[Ext]"
 
 
+def _convert_path_keys(path):
+    """Recognize a path after a rename and existing files through aliases."""
+    keys = {os.path.normcase(os.path.realpath(path))}
+    try:
+        info = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return keys
+    keys.add((info.st_dev, info.st_ino))
+    return keys
+
+
+def _convert_inputs(root, recursive, output_root):
+    roots = [root] if isinstance(root, (str, os.PathLike)) else root
+    sources = []
+    source_keys = set()
+    real_output = os.path.realpath(output_root) if output_root else None
+    for path in roots:
+        for source in utils.iter_files(os.fspath(path), recursive, sort=True):
+            destination = source
+            if output_root:
+                if (
+                    davo.utils.path.is_under(source, output_root)
+                    or davo.utils.path.is_under(
+                        os.path.realpath(source), real_output
+                    )
+                ):
+                    continue
+                destination = davo.utils.path.mirrored_under(
+                    source, output_root
+                )
+                if destination is None:
+                    logger.warning("source outside cwd, skipped: %s", source)
+                    continue
+            keys = _convert_path_keys(source)
+            if source_keys.isdisjoint(keys):
+                sources.append((source, os.path.dirname(destination)))
+            source_keys.update(keys)
+    return sources, source_keys
+
+
 def command_convert(
     root,
     replace,
@@ -610,20 +701,34 @@ def command_convert(
     rewrite=False,
     separate_dir=False,
     verbose=False,
+    *,
+    width=None,
+    height=None,
+    output_format=None,
+    quality=None,
 ):
     """
     Convert command.
 
-    :param str root:
-    :param str replace: replace pattern
-    :param boot recursive:
+    :param root: one input path or a sequence of files and directories
+    :param str replace: explicit replace pattern, or None for the default
+    :param bool recursive:
     :param int thumbnail:
     :param bool skip_no_exif: skip files with no exif data
     :param bool drop_alpha: drop alpha channel
     :param bool dry_run: report planned conversions without writing files
     :param bool separate_dir: write under cwd/davo_im_convert instead of suffix
     :param bool verbose: append per-file reduction percent to the name line
+    :param int width: maximum pixel width
+    :param int height: maximum pixel height
+    :param tuple output_format: filename extension and Pillow format identifier
+    :param int quality: optional encoder quality
     """
+    is_default = replace is None
+    if is_default:
+        replace = _CONVERT_REPLACE_DEFAULT
+    extension, encoder = output_format or (None, None)
+    reencode = any((thumbnail, width, height, encoder, quality is not None))
     index = 1
     converted = 0
     commit = not dry_run
@@ -631,10 +736,10 @@ def command_convert(
     output_root = None
     if separate_dir:
         output_root = davo.utils.path.command_output_dir("im", "convert")
-    for file_path in utils.iter_files(root, recursive=recursive, sort=True):
-        if output_root and davo.utils.path.is_under(file_path, output_root):
-            continue
-        file_root, file_base = os.path.split(file_path)
+    sources, source_keys = _convert_inputs(root, recursive, output_root)
+    claimed = set()
+    for file_path, destination_dir in sources:
+        file_base = os.path.basename(file_path)
 
         exif = None
         if skip_no_exif:
@@ -642,43 +747,35 @@ def command_convert(
             if exif is None:
                 continue
 
-        is_default = replace == _CONVERT_REPLACE_DEFAULT
-        if separate_dir:
-            mirrored = davo.utils.path.mirrored_under(file_path, output_root)
-            if mirrored is None:
-                logger.warning("source outside cwd, skipped: %s", file_path)
-                continue
-            if is_default:
-                new_name = file_base
-            else:
-                new_name = utils.replace_file_params(
-                    file_path, ".*", replace, index=index, exif_data=exif
-                )
-            if not new_name:
-                continue
-            file_path_new = os.path.join(os.path.dirname(mirrored), new_name)
+        if separate_dir and is_default:
+            new_name = file_base
         else:
             new_name = utils.replace_file_params(
                 file_path, ".*", replace, index=index, exif_data=exif
             )
             if not new_name:
                 continue
-            file_path_new = os.path.join(file_root, new_name)
-
+        index += 1
+        file_path_new = os.path.join(destination_dir, new_name)
+        if extension:
+            file_path_new = os.path.splitext(file_path_new)[0] + extension
         dest_rel = os.path.relpath(file_path_new)
 
-        if os.path.exists(file_path_new):
-            if not (is_default and rewrite):
-                logger.info("%-41s %s", file_base, dest_rel)
-                logger.warning("output exists, skipped: %s", file_path_new)
-                continue
-        if os.path.normcase(os.path.abspath(file_path)) == os.path.normcase(
-            os.path.abspath(file_path_new)
-        ):
-            logger.info("%-41s %s", file_base, dest_rel)
+        output_keys = _convert_path_keys(file_path_new)
+        if not claimed.isdisjoint(output_keys):
             logger.warning(
-                "output must differ from source, skipped: %s", file_path
+                "%s: output already selected, skipped: %s", file_path, dest_rel
             )
+            continue
+        claimed.update(output_keys)
+        if not source_keys.isdisjoint(output_keys):
+            logger.warning(
+                "%s: output matches an input, skipped: %s", file_path, dest_rel
+            )
+            continue
+        if os.path.exists(file_path_new) and not (is_default and rewrite):
+            logger.info("%-41s %s", file_base, dest_rel)
+            logger.warning("output exists, skipped: %s", file_path_new)
             continue
         processed_path = (
             os.path.splitext(file_path)[0]
@@ -688,7 +785,7 @@ def command_convert(
         if rename_processed and (
             os.path.exists(processed_path)
             or os.path.splitext(file_path)[0].endswith("_processed")
-            or processed_path == file_path_new
+            or not claimed.isdisjoint(_convert_path_keys(processed_path))
         ):
             logger.info("%-41s %s", file_base, dest_rel)
             logger.warning(
@@ -697,47 +794,38 @@ def command_convert(
             continue
         davo.utils.path.ensure(file_path_new, commit=commit)
 
-        if thumbnail or not utils.is_ext_same(file_base, new_name):
-            utils.image_convert(
+        if reencode or not utils.is_ext_same(file_base, new_name):
+            if not utils.image_convert(
                 path_source=file_path,
                 path_dest=file_path_new,
                 thumbnail=thumbnail,
+                width=width,
+                height=height,
+                encoder=encoder,
+                quality=quality,
                 save_exif=True,
                 save_mtime=True,
                 drop_alpha=drop_alpha,
                 commit=commit,
-            )
-            if commit:
-                reduction = _record_convert_sizes(
-                    file_path, file_path_new, successful_sizes
-                )
-            else:
-                reduction = None
-            if commit and rename_processed:
-                os.link(file_path, processed_path)
-                os.unlink(file_path)
-            _log_convert_destination(
-                file_base, dest_rel, verbose=verbose, reduction=reduction
-            )
-            converted += 1
-            continue
-
-        if commit:
+            ):
+                continue
+        elif commit:
             shutil.copy2(file_path, file_path_new)
+
+        reduction = None
+        if commit:
             reduction = _record_convert_sizes(
                 file_path, file_path_new, successful_sizes
             )
-            if rename_processed:
+        if rename_processed:
+            claimed.update(_convert_path_keys(processed_path))
+            if commit:
                 os.link(file_path, processed_path)
                 os.unlink(file_path)
-        else:
-            reduction = None
         _log_convert_destination(
             file_base, dest_rel, verbose=verbose, reduction=reduction
         )
         converted += 1
-
-        index += 1
 
     if successful_sizes:
         source_size = sum(sizes[0] for sizes in successful_sizes)
@@ -1370,7 +1458,9 @@ def _merge_probe_ranges(cross_axis):
 
 def _merge_gray(image):
     rgb = numpy.asarray(image.convert("RGB"))
-    return cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    # Limit correlation loss from fine texture after resizing a frame.
+    return cv2.GaussianBlur(gray, (3, 3), 0.65)
 
 
 def command_fingerprint_diff(
@@ -1890,7 +1980,7 @@ def command_pdf_clean(
 def command_pdf_compress(
     root,
     out: str,
-    inf: str,
+    inf: str | list[str],
     dpi: int,
     quality: int,
     grayscale: bool = False,
@@ -1898,20 +1988,66 @@ def command_pdf_compress(
     verbose: bool = False,
     rewrite: bool = False,
     rename_processed: bool = False,
+    separate_dir: bool = False,
+    recursive: bool = False,
+    keep_text: bool = False,
 ):
-    status = pdf.compress_file(
-        _pdf_path(root, inf),
-        _pdf_path(root, out),
-        dpi=dpi,
-        quality=quality,
-        grayscale=grayscale,
-        rebuild=rebuild,
-        rewrite=rewrite,
-        rename_processed=rename_processed,
-        verbose=verbose,
+    arguments = [inf] if isinstance(inf, str) else inf
+    inputs = [_pdf_path(root, path) for path in arguments]
+    if out is not None and (
+        separate_dir or len(inputs) != 1 or os.path.isdir(inputs[0])
+    ):
+        raise errors.UserError(
+            "pdf compress: -o requires one input file and cannot be used with -D"
+        )
+
+    output_root = (
+        davo.utils.path.command_output_dir("pdf", "compress")
+        if separate_dir else None
     )
-    status_h = "prepared" if status else "failed"
-    logger.info("pdf %s: %s", status_h, out or inf)
+    sources = {}
+    for path in inputs:
+        candidates = [path]
+        if os.path.isdir(path):
+            candidates = sorted(
+                file for file in davo.utils.path.iter_files(path, recursive)
+                if os.path.splitext(file)[1].lower() == ".pdf"
+            )
+            if not candidates:
+                logger.warning("pdf.compress: no PDFs found in %s", path)
+        for source in candidates:
+            key = os.path.normcase(os.path.realpath(source))
+            if output_root and (
+                davo.utils.path.is_under(source, output_root)
+                or davo.utils.path.is_under(key, os.path.realpath(output_root))
+            ):
+                continue
+            sources.setdefault(key, source)
+
+    selected = tuple(sources.values())
+    for source in selected:
+        target = _pdf_path(root, out)
+        if output_root:
+            target = davo.utils.path.mirrored_under(source, output_root)
+            if target is None:
+                logger.warning("source outside cwd, skipped: %s", source)
+                continue
+        status = pdf.compress_file(
+            source,
+            target,
+            dpi=dpi,
+            quality=quality,
+            grayscale=grayscale,
+            rebuild=rebuild,
+            keep_text=keep_text,
+            rewrite=rewrite,
+            rename_processed=rename_processed,
+            verbose=verbose,
+            separate_dir=separate_dir,
+            protected_inputs=selected,
+        )
+        status_label = "prepared" if status else "failed"
+        logger.info("pdf %s: %s", status_label, target or source)
 
 
 def command_pdf_form(

@@ -5,6 +5,7 @@ import logging.config
 import os
 
 from . import errors, services, settings, utils, version
+from .services import inventory
 
 logger = logging.getLogger(__name__)
 
@@ -207,6 +208,12 @@ def init_parser():
 
     cmd = subparsers.add_parser("pa", help="personal accounting tools")
     pa_subparsers = cmd.add_subparsers(title="list of commands")
+    pdf2csv = pa_subparsers.add_parser(
+        "pdf2csv", help="detect and convert one bank PDF, printing its bank"
+    )
+    pdf2csv.add_argument("path", metavar="INPUT.pdf")
+    pdf2csv.add_argument("-o", "--out", required=True, dest="out_path")
+    pdf2csv.set_defaults(func=_run_pdf2csv)
     sber2csv = pa_subparsers.add_parser(
         "sber2csv", help="convert Sberbank PDF statements to expense CSV"
     )
@@ -288,6 +295,27 @@ def init_parser():
         help="add the complete original bank description in Оригинал",
     )
     ozon2csv.set_defaults(func=_run_ozon2csv)
+    revo2csv = pa_subparsers.add_parser(
+        "revo2csv", help="convert Revolut PDF statements to importer CSV"
+    )
+    revo2csv.add_argument("paths", nargs="+", metavar="PATH")
+    revo2csv.add_argument("-o", "--out", dest="out_path")
+    revo2csv.add_argument(
+        "-0",
+        "--dry-run",
+        action="store_true",
+        help="validate without writing CSV",
+    )
+    revo2csv.add_argument(
+        "-v", "--verbose", action="store_true", help="show skipped PDF files"
+    )
+    revo2csv.add_argument(
+        "-W",
+        "--rewrite",
+        action="store_true",
+        help="replace automatic CSV targets",
+    )
+    revo2csv.set_defaults(func=_run_revo2csv)
 
     cmd = subparsers.add_parser("file", help="file tools")
     cmd, _subparsers = services.photo.cli.init_parser(
@@ -295,6 +323,7 @@ def init_parser():
         commands=("rename", "iphone-clean-live", "search-duplicates"),
     )
     services.common.init_parser(cmd, _subparsers, commands=("compare",))
+    inventory.add_parser(_subparsers)
 
     cmd = subparsers.add_parser("vid", help="video tools")
     services.photo.cli.init_parser_clips(cmd)
@@ -343,6 +372,7 @@ def init_parser():
             "update",
             "cache-clean",
             "cache-update",
+            "unicode",
         ),
     )
 
@@ -362,6 +392,13 @@ def _run_fns_extract(namespace):
     except errors.UserError as exc:
         logger.error(exc)
         raise SystemExit(1) from exc
+
+
+def _run_pdf2csv(namespace):
+    try:
+        print(services.pa.command_pdf2csv(namespace.path, namespace.out_path))
+    except errors.UserError as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 def _run_sber2csv(namespace):
@@ -406,6 +443,21 @@ def _run_tbank2csv(namespace):
             verbose=namespace.verbose,
             rewrite=namespace.rewrite,
             original_comment=namespace.original_comment,
+        )
+    except errors.UserError as exc:
+        logger.error(exc)
+        raise SystemExit(1) from exc
+
+
+def _run_revo2csv(namespace):
+    """Make Revolut statement parsing failures observable to the shell."""
+    try:
+        return services.pa.command_revo2csv(
+            namespace.paths,
+            out_path=namespace.out_path,
+            dry_run=namespace.dry_run,
+            verbose=namespace.verbose,
+            rewrite=namespace.rewrite,
         )
     except errors.UserError as exc:
         logger.error(exc)

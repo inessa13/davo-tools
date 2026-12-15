@@ -1,10 +1,9 @@
 import hashlib
-import os
 from types import SimpleNamespace
 
 import pytest
 
-from davo import constants
+from davo import constants, settings
 from davo import utils as davo_utils
 from davo.services.s3sync import cache, cli, conf, handlers, utils
 
@@ -275,7 +274,7 @@ def test_on_diff_excludes_ignored_remote_keys(tmp_path, monkeypatch, no_cache):
     cached_values = []
 
     monkeypatch.setattr(conf, "init", lambda: None)
-    monkeypatch.setattr(utils, "connect_bucket", lambda: object())
+    monkeypatch.setattr(utils, "connect_bucket", SimpleNamespace)
     monkeypatch.setattr(
         utils, "iter_local_path", lambda **_kwargs: [str(local_file)]
     )
@@ -287,7 +286,7 @@ def test_on_diff_excludes_ignored_remote_keys(tmp_path, monkeypatch, no_cache):
 
     monkeypatch.setattr(utils, "iter_remote_path", iter_remote)
     monkeypatch.setattr(cache.cache, "init", lambda: None)
-    monkeypatch.setattr(cache.cache, "total", lambda: 1)
+    monkeypatch.setattr(cache.cache, "needs_full_refresh", lambda: False)
     monkeypatch.setitem(conf._CONFIG, "IGNORE", ("audio",))
 
     namespace = SimpleNamespace(
@@ -312,60 +311,39 @@ def test_on_diff_excludes_ignored_remote_keys(tmp_path, monkeypatch, no_cache):
     assert cached_values == [not no_cache]
 
 
-def test_load_config_tree_merges_global_and_local(monkeypatch):
-    local_root = "/repo"
-    global_path = "/global.yaml"
-
-    local_config = {
-        "GLOBAL_CONFIG": global_path,
-        "LOAD_SECRETS": False,
-        "BUCKET": "local",
-    }
-    global_config = {"BUCKET": "global", "ACCESS_KEY": "k"}
-
-    def fake_load_config(path, **kwargs):
-        if path == os.path.join(local_root, "s3sync.yaml"):
-            return local_config
-        if path == global_path:
-            return global_config
-        raise AssertionError(path)
-
-    monkeypatch.setattr(
-        conf.settings, "CONFIG_PATH_S3SYNC_LOCAL", "s3sync.yaml"
+def test_load_config_merges_user_and_project(tmp_path, monkeypatch):
+    user_config = tmp_path / "user.yaml"
+    user_config.write_text(
+        "s3:\n  BUCKET: user\n  ACCESS_KEY: test-key\n", encoding="utf-8"
     )
-    monkeypatch.setattr(conf, "load_config", fake_load_config)
-    monkeypatch.setattr(conf.os.path, "exists", lambda p: p == global_path)
+    monkeypatch.setattr(settings, "CONFIG_PATH_DAVO_TOOLS", user_config)
+    project_config = tmp_path / settings.PROJECT_CONFIG_NAME
+    project_config.write_text(
+        "s3:\n  BUCKET: local\n  LOAD_SECRETS: false\n", encoding="utf-8"
+    )
 
-    cfg = conf.load_config_tree(local_root, "/unused.yaml")
+    cfg = conf.load_config(tmp_path, mask=False)
 
-    assert cfg["PROJECT_ROOT"] == local_root
-    assert cfg["LOCAL_CONFIG"] == os.path.join(local_root, "s3sync.yaml")
-    # local must override global on conflict
+    assert cfg["PROJECT_ROOT"] == str(tmp_path)
+    assert cfg["LOCAL_CONFIG"] == str(project_config)
     assert cfg["BUCKET"] == "local"
-    assert cfg["ACCESS_KEY"] == "k"
+    assert cfg["ACCESS_KEY"] == "test-key"
 
 
-def test_load_config_tree_without_global_file(monkeypatch):
-    local_root = "/repo"
-
-    local_config = {
-        "GLOBAL_CONFIG": "/missing.yaml",
-        "BUCKET": "local",
-    }
-
+def test_load_config_without_user_file(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        conf.settings, "CONFIG_PATH_S3SYNC_LOCAL", "s3sync.yaml"
+        settings, "CONFIG_PATH_DAVO_TOOLS", tmp_path / "missing.yaml"
     )
-    monkeypatch.setattr(
-        conf,
-        "load_config",
-        lambda path, **kwargs: local_config,
+    project_config = tmp_path / settings.PROJECT_CONFIG_NAME
+    project_config.write_text(
+        "s3:\n  BUCKET: local\n  LOAD_SECRETS: false\n", encoding="utf-8"
     )
-    monkeypatch.setattr(conf.os.path, "exists", lambda _p: False)
 
-    cfg = conf.load_config_tree(local_root, "/unused.yaml")
+    cfg = conf.load_config(tmp_path, mask=False)
 
     assert cfg["BUCKET"] == "local"
+    assert cfg["PROJECT_ROOT"] == str(tmp_path)
+    assert cfg["LOCAL_CONFIG"] == str(project_config)
 
 
 def test_cache_select_exact_file_prefix_with_delimiter(tmp_path, monkeypatch):

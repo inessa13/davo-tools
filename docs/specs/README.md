@@ -6,6 +6,12 @@ Per-change specifications. Naming and front matter: [`docs/shared/docs/conventio
 
 | Spec | Status |
 | --- | --- |
+| [Python 3.12 and S3 compatibility](20261215-feature-python312.md) | implemented |
+| [Automatic bank PDF conversion](20261214-feature-pdf2csv.md) | implemented |
+| [`20261203-bug-s3-unicode-normalization.md`](20261203-bug-s3-unicode-normalization.md) | implemented |
+| [`20261202-feature-hierarchical-davo-config.md`](20261202-feature-hierarchical-davo-config.md) | implemented |
+| [`20261102-feature-revolut-pdf-csv.md`](20261102-feature-revolut-pdf-csv.md) | implemented |
+| [`20261030-bug-russian-ozon-credit-statements.md`](20261030-bug-russian-ozon-credit-statements.md) | implemented |
 | [`20260915-feature-im-convert-separate-dir.md`](20260915-feature-im-convert-separate-dir.md) | implemented |
 | [`20260915-feature-im-convert-write-contract.md`](20260915-feature-im-convert-write-contract.md) | implemented |
 | [`20260823-feature-clips-info.md`](20260823-feature-clips-info.md) | implemented |

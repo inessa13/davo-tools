@@ -110,6 +110,15 @@ class FakePage:
     def get_images(self, full=True):
         return list(self.images)
 
+    def get_texttrace(self):
+        return [
+            {
+                "type": 0,
+                "opacity": 1,
+                "chars": [(ord(char),) for char in self.get_text()],
+            }
+        ]
+
     def get_text(self, output="text"):
         assert output == "text"
         return self.text
@@ -188,7 +197,7 @@ def fake_paths(monkeypatch):
     input_paths = {
         "/a.pdf",
         "/a.txt",
-        "/a_1.pdf",
+        "/a_001.pdf",
         "/b.pdf",
         "/docs/merged.pdf",
         "/landscape.pdf",
@@ -269,27 +278,22 @@ def test_rotate_pages_raises_without_rotation_api(fake_fitz):
         pdf.rotate_pages("/a.pdf", "/out.pdf", direction="right")
 
 
-def test_rotate_pages_inplace_uses_temp_file(monkeypatch, fake_fitz):
-    replaced = []
-    closed = []
-    monkeypatch.setattr(
-        pdf.tempfile,
-        "mkstemp",
-        lambda suffix: (42, "/tmp/rot.pdf"),
-    )
-    monkeypatch.setattr(pdf.os, "close", lambda fd: closed.append(fd))
-    monkeypatch.setattr(
-        pdf.os,
-        "replace",
-        lambda src, dst: replaced.append((src, dst)),
-    )
+def test_rotate_pages_marks_source_after_saving(mocker, fake_fitz):
+    source = fake_fitz["/a.pdf"] = FakeDoc(page_count=1)
 
-    status = pdf.rotate_pages("/a.pdf", None, direction="right", inplace=True)
+    def link_after_save(_input, _marker):
+        assert source.saved == [("/a_rotated.pdf", {})]
+
+    link = mocker.patch.object(pdf.os, "link", side_effect=link_after_save)
+    unlink = mocker.patch.object(pdf.os, "unlink")
+
+    status = pdf.rotate_pages(
+        "/a.pdf", None, direction="right", rename_processed=True
+    )
 
     assert status is True
-    assert closed == [42]
-    assert replaced == [("/tmp/rot.pdf", "/a.pdf")]
-    assert fake_fitz["/a.pdf"].saved == [("/tmp/rot.pdf", {})]
+    link.assert_called_once_with("/a.pdf", "/a_processed.pdf")
+    unlink.assert_called_once_with("/a.pdf")
 
 
 def test_delete_pages_uses_one_based_and_descending(fake_fitz):
@@ -317,8 +321,8 @@ def test_split_pages_overwrites_collision_with_warning(
     )
 
     assert status is True
-    assert "overwriting existing output file: /a_1.pdf" in caplog.text
-    assert "overwriting existing output file: /a_2.pdf" in caplog.text
+    assert "overwriting existing output file: /a_split_001.pdf" in caplog.text
+    assert "overwriting existing output file: /a_split_002.pdf" in caplog.text
 
 
 def test_clean_file_uses_default_output_and_save_options(fake_fitz):
@@ -365,51 +369,57 @@ def test_rewrite_flag_never_allows_overwriting_input(fake_fitz, caplog):
     assert fake_fitz["/a.pdf"].saved == []
 
 
-def test_existing_output_requires_rewrite_flag(
-    monkeypatch, fake_fitz, caplog
+@pytest.mark.parametrize("output_path", [None, "/a_cleaned.pdf"])
+def test_existing_output_can_be_rewritten_only_if_automatic(
+    monkeypatch, fake_fitz, caplog, output_path
 ):
     monkeypatch.setattr(
         pdf.os.path,
         "exists",
-        lambda path: path in {"/a.pdf", "/out.pdf"},
+        lambda path: path in {"/a.pdf", "/a_cleaned.pdf"},
     )
     fake_fitz["/a.pdf"] = FakeDoc(page_count=1)
 
-    status = pdf.clean_file("/a.pdf", "/out.pdf")
+    status = pdf.clean_file("/a.pdf", output_path)
 
     assert status is False
-    assert "use -W/--rewrite to overwrite" in caplog.text
+    assert "output files already exist" in caplog.text
     assert fake_fitz["/a.pdf"].saved == []
 
-    status = pdf.clean_file("/a.pdf", "/out.pdf", rewrite=True)
+    status = pdf.clean_file("/a.pdf", output_path, rewrite=True)
+
+    if output_path is not None:
+        assert status is False
+        assert fake_fitz["/a.pdf"].saved == []
+        return
 
     assert status is True
-    assert "overwriting existing output file: /out.pdf" in caplog.text
+    assert "overwriting existing output file: /a_cleaned.pdf" in caplog.text
     assert fake_fitz["/a.pdf"].saved == [
-        ("/out.pdf", {"garbage": 3, "deflate": True, "clean": True})
+        ("/a_cleaned.pdf", {"garbage": 3, "deflate": True, "clean": True})
     ]
 
 
 def test_merge_refuses_automatic_output_that_is_an_input(fake_fitz, caplog):
-    fake_fitz["/docs/merged.pdf"] = FakeDoc(page_count=1)
-
-    status = pdf.merge_files(["/docs/merged.pdf"], None)
+    status = pdf.merge_files(["/a.pdf", "/a_merged.pdf"], None)
 
     assert status is False
-    assert "refusing to overwrite input file" in caplog.text
+    assert "refusing to overwrite input file: /a_merged.pdf" in caplog.text
+    assert fake_fitz["__created__"] == []
 
 
 def test_split_refuses_computed_target_that_is_input(fake_fitz, caplog):
-    fake_fitz["/a_1.pdf"] = FakeDoc(page_count=2)
+    fake_fitz["/a_001.pdf"] = FakeDoc(page_count=2)
 
     status = pdf.split_pages(
-        "/a_1.pdf",
+        "/a_001.pdf",
         "/a.pdf",
         pages=[1],
     )
 
     assert status is False
-    assert "refusing to overwrite input file: /a_1.pdf" in caplog.text
+    assert "refusing to overwrite input file: /a_001.pdf" in caplog.text
+    assert fake_fitz["__created__"] == []
 
 
 def test_output_guard_recognizes_relative_and_absolute_input(
@@ -1437,9 +1447,9 @@ def test_extract_images_uses_default_prefix_and_global_counter(
 
     assert status is True
     assert written == [
-        (b"img-11", "png", "/a_001.jpg", "jpg"),
-        (b"img-12", "jpg", "/a_002.jpg", "jpg"),
-        (b"img-31", "png", "/a_003.jpg", "jpg"),
+        (b"img-11", "png", "/a_extracted_001.jpg", "jpg"),
+        (b"img-12", "jpg", "/a_extracted_002.jpg", "jpg"),
+        (b"img-31", "png", "/a_extracted_003.jpg", "jpg"),
     ]
 
 
@@ -1525,7 +1535,7 @@ def test_extract_images_overwrites_collision_with_warning(
     monkeypatch.setattr(
         pdf.os.path,
         "exists",
-        lambda path: path in {"/a.pdf", "/a_001.jpg"},
+        lambda path: path in {"/a.pdf", "/a_extracted_001.jpg"},
     )
     fake_fitz["/a.pdf"] = FakeDoc(
         page_count=1,
@@ -1548,7 +1558,9 @@ def test_extract_images_overwrites_collision_with_warning(
 
     assert status is True
     assert written
-    assert "overwriting existing output file: /a_001.jpg" in caplog.text
+    assert "overwriting existing output file: /a_extracted_001.jpg" in (
+        caplog.text
+    )
 
 
 def test_extract_images_whole_page_mode_renders_selected_pages(
@@ -1589,8 +1601,8 @@ def test_extract_images_whole_page_mode_renders_selected_pages(
 
     assert status is True
     assert written == [
-        (b"page-2", "png", "/a_001.png", "png"),
-        (b"page-1", "png", "/a_002.png", "png"),
+        (b"page-2", "png", "/a_extracted_001.png", "png"),
+        (b"page-1", "png", "/a_extracted_002.png", "png"),
     ]
     assert fake_fitz["/a.pdf"].pages[1].pixmap_calls == [{"dpi": 300}]
     assert fake_fitz["/a.pdf"].pages[0].pixmap_calls == [{"dpi": 300}]
@@ -1632,7 +1644,7 @@ def test_extract_images_whole_page_mode_renders_selected_pages(
                 "--grayscale",
             ],
             {
-                "inf": "scan.pdf",
+                "inf": ["scan.pdf"],
                 "out": "small.pdf",
                 "dpi": 200,
                 "quality": 60,
@@ -1707,7 +1719,6 @@ def test_init_parser_pdf_accepts_positional_inputs_and_options(
         "delete",
         "split",
         "clean",
-        "compress",
         "extract",
         "scale",
     ],
@@ -1844,7 +1855,7 @@ def test_init_parser_pdf_help_documents_positional_input(
         ("delete", ["scan.pdf", "-p", "1"], "scan.pdf"),
         ("split", ["scan.pdf", "-p", "1"], "scan.pdf"),
         ("clean", ["scan.pdf"], "scan.pdf"),
-        ("compress", ["scan.pdf"], "scan.pdf"),
+        ("compress", ["scan.pdf"], ["scan.pdf"]),
         ("extract", ["scan.pdf"], "scan.pdf"),
         ("scale", ["scan.pdf"], "scan.pdf"),
     ],
@@ -1894,7 +1905,7 @@ def test_command_pdf_merge_preserves_direct_paths_and_omitted_output(
         (
             ["body.pdf", "/documents/appendix.pdf"],
             None,
-            {"rewrite": False, "verbose": True},
+            {"rewrite": False, "rename_processed": False, "verbose": True},
         )
     ]
 
@@ -1921,7 +1932,11 @@ def test_command_pdf_clean_preserves_direct_paths_and_omitted_output(
     )
 
     assert calls == [
-        ("scan.pdf", None, {"rewrite": True, "verbose": True})
+        (
+            "scan.pdf",
+            None,
+            {"rewrite": True, "rename_processed": False, "verbose": True},
+        )
     ]
 
 
@@ -1951,6 +1966,7 @@ def test_inspect_pages_classifies_text_vector_empty_and_mixed(fake_fitz):
         "empty",
         "mixed",
     ]
+    assert [row["layer_count"] for row in rows] == [1, 1, 0, 2]
     assert [row["resolution"] for row in rows[:3]] == ["-", "-", "-"]
     assert [row["image_size_px"] for row in rows[:3]] == ["-", "-", "-"]
     assert [row["quality"] for row in rows[:3]] == ["-", "-", "-"]
@@ -1996,6 +2012,8 @@ def test_inspect_pages_classifies_raster_and_formats_metadata(fake_fitz):
             "quality": "-",
             "orientation": "portrait",
             "page_size": "a4",
+            "text": "-",
+            "layer_count": 1,
         }
     ]
 
@@ -2126,8 +2144,55 @@ def test_inspect_pages_uses_visible_bbox_and_reused_xref_for_multi_raster(
             "quality": "-",
             "orientation": "portrait",
             "page_size": "a4",
+            "text": "-",
+            "layer_count": 2,
         }
     ]
+
+
+@pytest.mark.parametrize(
+    ("visible", "hidden", "opacity", "expected"),
+    [
+        ("caption", "", 1, "text"),
+        ("", "searchable", 1, "hidden"),
+        ("caption", "searchable", 1, "mixed"),
+        ("", "", 1, "-"),
+        ("   ", "", 1, "-"),
+        ("searchable", "", 0, "hidden"),
+    ],
+)
+def test_inspect_pages_reports_text_status(
+    tmp_path, monkeypatch, visible, hidden, opacity, expected
+):
+    pymupdf = pytest.importorskip("pymupdf")
+    path = tmp_path / "scan.pdf"
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        pixmap = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 2, 2), 0)
+        pixmap.clear_with(255)
+        page.insert_image(page.rect, pixmap=pixmap)
+        if visible:
+            page.insert_text((40, 40), visible, fill_opacity=opacity)
+        if hidden:
+            page.insert_text((40, 60), hidden, render_mode=3)
+        doc.save(path)
+
+    monkeypatch.setattr(pdf.os.path, "exists", lambda name: Path(name).exists())
+    rows = pdf.inspect_pages(str(path))
+
+    assert rows[0]["text"] == expected
+    for table in (False, True):
+        for compact in (False, True):
+            report = pdf.format_page_info_report(
+                rows, table=table, compact=compact
+            )
+            lines = report.splitlines()
+            row = lines[-2] if table else lines[-1]
+            cell = row.split("|")[-2].strip() if table else row.split()[-1]
+            assert cell == expected
+            if not compact:
+                header = lines[1] if table else lines[0]
+                assert "Text" in header
 
 
 def test_command_pdf_info_prints_report(monkeypatch, capsys):
@@ -2437,8 +2502,8 @@ def test_command_pdf_info_compact_prints_reports_without_paths_or_blank_lines(
     )
 
     assert capsys.readouterr().out == (
-        "03/12  empty  -  -  -  portrait  a4\n"
-        "03/12  empty  -  -  -  portrait  a4\n"
+        "03/12  empty  -  -  -  portrait  a4  -\n"
+        "03/12  empty  -  -  -  portrait  a4  -\n"
     )
 
 
@@ -2467,8 +2532,8 @@ def test_command_pdf_info_compact_uses_one_page_width_for_all_files(
     )
 
     assert capsys.readouterr().out == (
-        "003/003  empty  -  -  -  portrait  a4\n"
-        "003/120  empty  -  -  -  portrait  a4\n"
+        "003/003  empty  -  -  -  portrait  a4  -\n"
+        "003/120  empty  -  -  -  portrait  a4  -\n"
     )
 
 
@@ -2732,6 +2797,7 @@ def test_command_pdf_scale_passes_paths_and_format(monkeypatch):
                 "pages": [2, 1],
                 "paper_format": "a5",
                 "rewrite": False,
+                "rename_processed": False,
                 "verbose": True,
             },
         )
@@ -2829,8 +2895,238 @@ def test_command_pdf_compress_rebuilds_by_default(monkeypatch):
                 "quality": 55,
                 "grayscale": True,
                 "rebuild": True,
+                "keep_text": False,
                 "rewrite": False,
                 "verbose": True,
+                "rename_processed": False,
+                "separate_dir": False,
+                "protected_inputs": ("/root/a.pdf",),
             },
         )
     ]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        ([], ["explicit.pdf"]),
+        (["-r"], ["explicit.pdf", "scans/a.PDF", "scans/sub/b.pdf"]),
+        (["explicit.pdf", "scans", "."], ["explicit.pdf", "scans/a.PDF"]),
+        (["-r", "scans", "scans/a.PDF"], ["scans/a.PDF", "scans/sub/b.pdf"]),
+    ],
+)
+def test_pdf_compress_cli_expands_directories_and_mirrors_paths(
+    tmp_path, monkeypatch, arguments, expected
+):
+    monkeypatch.chdir(tmp_path)
+    for name in (
+        "scans/a.PDF", "scans/sub/b.pdf", "scans/ignore.txt",
+        "davo_pdf_compress/old.pdf", "explicit.pdf", "notes.txt",
+    ):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+    calls = []
+    monkeypatch.setattr(
+        pdf, "compress_file",
+        lambda source, target, **options: calls.append(
+            (source, Path(target).relative_to(tmp_path).as_posix(), options)
+        ) or True,
+    )
+    parser = argparse.ArgumentParser()
+    photo_cli.init_parser_pdf(parser)
+    args = parser.parse_args(["compress", "-D", "-W", *arguments])
+    args.func(args)
+
+    assert [str(Path(source)) for source, _, _ in calls] == expected
+    for source, target, options in calls:
+        assert target == f"davo_pdf_compress/{Path(source)}"
+        assert options["rewrite"]
+        assert options["separate_dir"]
+
+
+def test_pdf_compress_cli_requires_explicit_input_for_out(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    Path("only.pdf").touch()
+    parser = argparse.ArgumentParser()
+    photo_cli.init_parser_pdf(parser)
+    args = parser.parse_args(["compress", "-o", "out.pdf"])
+
+    with pytest.raises(helpers.errors.UserError, match="-o requires"):
+        args.func(args)
+    assert not Path("out.pdf").exists()
+
+
+@pytest.mark.parametrize(
+    ("inputs", "separate_dir"),
+    [(["a.pdf", "b.pdf"], False), (["."], False), (["a.pdf"], True)],
+)
+def test_pdf_compress_rejects_ambiguous_output(inputs, separate_dir):
+    with pytest.raises(helpers.errors.UserError, match="-o requires"):
+        helpers.command_pdf_compress(
+            None, "out.pdf", inputs, 300, 80, separate_dir=separate_dir
+        )
+
+
+def test_pdf_compress_protects_other_batch_inputs(fake_fitz, monkeypatch):
+    source = "/a.pdf"
+    target = "/a_compressed_300dpi.pdf"
+    monkeypatch.setattr(pdf.os.path, "exists", lambda path: path in {source, target})
+    assert not pdf.compress_file(
+        source, None, 300, rewrite=True, protected_inputs=[target]
+    )
+    assert not fake_fitz["__created__"]
+
+
+def test_pdf_compress_separate_dir_rewrite_and_partial_success(
+    tmp_path, monkeypatch
+):
+    pymupdf = pytest.importorskip("pymupdf")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(pdf.os.path, "exists", lambda path: Path(path).exists())
+    with pymupdf.open() as doc:
+        doc.new_page().insert_text((40, 40), "sample")
+        doc.save("a.pdf")
+    output = tmp_path / "davo_pdf_compress" / "a.pdf"
+    helpers.command_pdf_compress(None, None, "a.pdf", 72, 80, separate_dir=True)
+    assert output.is_file()
+
+    output.write_bytes(b"existing")
+    helpers.command_pdf_compress(None, None, "a.pdf", 72, 80, separate_dir=True)
+    assert output.read_bytes() == b"existing"
+
+    Path("bad.pdf").write_bytes(b"invalid PDF")
+    helpers.command_pdf_compress(
+        None, None, ["bad.pdf", "a.pdf"], 72, 80,
+        separate_dir=True, rewrite=True, rename_processed=True,
+    )
+    assert output.read_bytes().startswith(b"%PDF")
+    assert Path("a_processed.pdf").exists()
+    assert Path("bad.pdf").exists()
+
+
+@pytest.mark.parametrize(
+    ("rotation", "covered", "visible", "image_count"),
+    [(0, False, False, 1), (90, False, True, 1), (0, True, True, 2)],
+)
+@pytest.mark.parametrize("keep_text_flag", ["-k", "--keep-text"])
+def test_pdf_compress_keeps_searchable_text(
+    tmp_path, monkeypatch, rotation, covered, visible, image_count, keep_text_flag
+):
+    pymupdf = pytest.importorskip("pymupdf")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(pdf.os.path, "exists", lambda name: Path(name).exists())
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=200, height=300)
+        page.insert_image(
+            (0, 0, 100, 300), stream=make_png_bytes(), keep_proportion=False
+        )
+        if visible and covered:
+            page.insert_text((105, 40), "Caption")
+        page.insert_image(
+            (100, 0, 200, 300), stream=make_png_bytes(), keep_proportion=False
+        )
+        if visible and not covered:
+            page.insert_text((105, 40), "Caption")
+        page.insert_text((20, 70), "Searchable", render_mode=3)
+        page.set_cropbox((5, 5, 195, 295))
+        page.set_rotation(rotation)
+        doc.new_page().insert_text((40, 40), "Text only")
+        doc.save("scan.pdf")
+
+    parser = argparse.ArgumentParser()
+    photo_cli.init_parser_pdf(parser)
+    args = parser.parse_args(
+        ["compress", keep_text_flag, "-D", "--dpi", "72", "scan.pdf"]
+    )
+    args.func(args)
+
+    path = "davo_pdf_compress/scan.pdf"
+    with pymupdf.open(path) as doc:
+        page = doc[0]
+        assert len(page.get_image_info()) == image_count
+        assert page.rotation == rotation
+        assert page.cropbox == pymupdf.Rect(5, 5, 195, 295)
+        assert len(page.search_for("Searchable")) == 1
+        assert page.get_text().count("Caption") == int(visible)
+        assert doc[1].get_text().strip() == "Text only"
+        assert not doc[1].get_image_info()
+    assert pdf.inspect_pages(path)[0]["text"] == (
+        "mixed" if visible else "hidden"
+    )
+
+
+def test_pdf_info_reports_raster_ocr_and_layer_counts(tmp_path, monkeypatch):
+    pymupdf = pytest.importorskip("pymupdf")
+    monkeypatch.setattr(pdf.os.path, "exists", lambda name: Path(name).exists())
+    path = tmp_path / "layers.pdf"
+    image = make_png_bytes()
+    with pymupdf.open() as doc:
+        for variant in ("full", "small", "extra", "vector", "visible", "reuse"):
+            page = doc.new_page(width=200, height=300)
+            bounds = (0, 0, 50, 50) if variant == "small" else page.rect
+            xref = page.insert_image(
+                bounds, stream=image, keep_proportion=False
+            )
+            if variant in ("extra", "reuse"):
+                page.insert_image((10, 10, 40, 40), xref=xref)
+            if variant != "reuse":
+                page.insert_text((20, 60), "Searchable", render_mode=3)
+            if variant == "visible":
+                page.insert_text((20, 80), "Caption")
+            if variant == "vector":
+                page.draw_rect((20, 20, 70, 70))
+            page.set_cropbox((5, 5, 195, 295))
+            page.set_rotation(90)
+        doc.save(path)
+
+    rows = pdf.inspect_pages(str(path))
+    assert [(row["type"], row["layer_count"]) for row in rows] == [
+        ("raster+ocr", 2),
+        ("mixed", 2),
+        ("mixed", 3),
+        ("mixed", 3),
+        ("mixed", 3),
+        ("multi-raster", 2),
+    ]
+    assert rows[0]["text"] == "hidden"
+    for table in (True, False):
+        for compact in (True, False):
+            report = pdf.format_page_info_report(
+                rows, table=table, compact=compact
+            )
+            assert "raster+ocr (2)" in report
+            assert "multi-raster (2)" in report
+
+
+def test_pdf_compress_keep_text_subsets_embedded_font(tmp_path, monkeypatch):
+    pymupdf = pytest.importorskip("pymupdf")
+    monkeypatch.setattr(pdf.os.path, "exists", lambda name: Path(name).exists())
+    source = tmp_path / "source.pdf"
+    output = tmp_path / "output.pdf"
+    font = pymupdf.Font("helv").buffer
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_image(page.rect, stream=make_png_bytes())
+        page.insert_font(fontname="Embedded", fontbuffer=font)
+        page.insert_text((40, 40), "Caption", fontname="Embedded")
+        page.insert_text(
+            (40, 60), "Searchable", fontname="Embedded", render_mode=3
+        )
+        expected_text = page.get_text()
+        doc.save(source)
+
+    assert pdf.compress_file(
+        str(source), str(output), 72, rebuild=True, keep_text=True
+    )
+
+    with pymupdf.open(output) as doc:
+        page = doc[0]
+        font_xref = page.get_fonts()[0][0]
+        assert len(doc.extract_font(font_xref)[-1]) < len(font)
+        assert page.get_text() == expected_text
+        assert {span["type"] for span in page.get_texttrace()} == {0, 3}
+        assert len(page.get_image_info()) == 1

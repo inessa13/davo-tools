@@ -1,7 +1,21 @@
+import subprocess
+import sysconfig
+from pathlib import Path
+
 import pytest
 
 from davo import cli
 from davo.services.photo import cli as photo_cli
+
+
+@pytest.mark.parametrize("name", ["davo", "cit", "davo-photo", "davo-s3sync"])
+def test_installed_console_script_help(name, tmp_path):
+    script = Path(sysconfig.get_path("scripts")) / name
+    result = subprocess.run(
+        [str(script), "--help"], cwd=tmp_path, capture_output=True,
+        text=True, check=True,
+    )
+    assert f"usage: {name} " in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -92,6 +106,49 @@ def test_parser_accepts_ozon_original_comment_option(option):
     )
 
     assert namespace.original_comment is True
+
+
+@pytest.mark.parametrize(
+    ("option", "attribute"),
+    [
+        ("-0", "dry_run"),
+        ("--dry-run", "dry_run"),
+        ("-v", "verbose"),
+        ("--verbose", "verbose"),
+        ("-W", "rewrite"),
+        ("--rewrite", "rewrite"),
+    ],
+)
+def test_parser_accepts_revo2csv_options(option, attribute):
+    namespace = cli.init_parser().parse_args(
+        ["pa", "revo2csv", option, "statement.pdf"]
+    )
+
+    assert getattr(namespace, attribute) is True
+    assert callable(namespace.func)
+
+
+def test_revo2csv_cli_converts_user_errors_to_failure(mocker):
+    command = mocker.patch.object(
+        cli.services.pa,
+        "command_revo2csv",
+        side_effect=cli.errors.UserError("bad statement"),
+    )
+    namespace = cli.init_parser().parse_args(
+        ["pa", "revo2csv", "-o", "result.csv", "statement.pdf"]
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        namespace.func(namespace)
+
+    assert exc_info.value.code == 1
+    command.assert_called_once_with(
+        ["statement.pdf"],
+        out_path="result.csv",
+        dry_run=False,
+        verbose=False,
+        rewrite=False,
+    )
 
 
 @pytest.mark.parametrize("option", ["-t", "--table"])
@@ -519,24 +576,62 @@ def test_photo_cli_rejects_legacy_clip_commands(arguments):
 def test_im_convert_cli_forwards_options(mocker):
     handler = mocker.patch.object(photo_cli.helpers, "command_convert")
     namespace = cli.init_parser().parse_args(
-        ["im", "convert", "--dry-run", "-W", "-D", "-v", "-r", "photo.jpg"]
+        [
+            "im",
+            "convert",
+            "--dry-run",
+            "-W",
+            "-D",
+            "-v",
+            "-r",
+            "--width",
+            "1200",
+            "--format",
+            "webp",
+            "-q",
+            "65",
+            "photo.jpg",
+            "cover.png",
+        ]
     )
 
     namespace.func(namespace)
 
     assert handler.call_args.kwargs == {
-        "root": "photo.jpg",
-        "replace": "[source]_converted.[Ext]",
+        "root": ["photo.jpg", "cover.png"],
+        "replace": None,
         "recursive": True,
         "rename_processed": False,
         "dry_run": True,
         "rewrite": True,
         "thumbnail": None,
+        "width": 1200,
+        "height": None,
+        "output_format": (".webp", "WEBP"),
+        "quality": 65,
         "skip_no_exif": False,
         "drop_alpha": False,
         "separate_dir": True,
         "verbose": True,
     }
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [([], None), (["-q", "0"], 0), (["--quality", "100"], 100)],
+)
+def test_im_convert_cli_quality(options, expected):
+    namespace = cli.init_parser().parse_args(["im", "convert", *options])
+
+    assert namespace.quality == expected
+
+
+@pytest.mark.parametrize("value", ["-1", "101", "high"])
+def test_im_convert_cli_rejects_invalid_quality(value):
+    with pytest.raises(SystemExit) as exc:
+        cli.init_parser().parse_args(["im", "convert", "-q", value])
+
+    assert exc.value.code == 2
 
 
 def test_vid_compress_cli_forwards_options(mocker):
@@ -550,7 +645,8 @@ def test_vid_compress_cli_forwards_options(mocker):
             "-H",
             "721",
             "--mp4",
-            "--replace-source",
+            "--separate-dir",
+            "--rename-processed",
             "--dry-run",
             "-W",
             "-r",
@@ -566,7 +662,8 @@ def test_vid_compress_cli_forwards_options(mocker):
         "crf": 20,
         "height": 720,
         "mp4": True,
-        "replace_source": True,
+        "separate_dir": True,
+        "rename_processed": True,
         "dry_run": True,
         "rewrite": True,
         "recursive": True,
@@ -588,3 +685,47 @@ def test_vid_compress_cli_rejects_invalid_height(height):
         cli.init_parser().parse_args(
             ["vid", "compress", "-H", height, "movie.mov"]
         )
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--width", "0"],
+        ["--height", "-1"],
+        ["--width", "1.5"],
+        ["--width", "10", "--height", "10"],
+        ["-w", "10", "-H", "10"],
+        ["-w", "10", "-t", "10"],
+        ["--width", "10", "-t", "10"],
+        ["--height", "10", "--thumbnail", "10"],
+        ["--format", "unsupported"],
+        ["--format", "psd"],
+    ],
+)
+def test_convert_parser_rejects_invalid_options(options):
+    with pytest.raises(SystemExit) as error:
+        cli.init_parser().parse_args(["im", "convert", *options, "photo.png"])
+
+    assert error.value.code == 2
+
+
+@pytest.mark.parametrize(
+    ("flag", "attribute"), [("-w", "width"), ("-H", "height")]
+)
+def test_convert_short_options(flag, attribute):
+    args = cli.init_parser().parse_args(
+        ["im", "convert", flag, "120", "-f", "webp", "photo.png"]
+    )
+    assert getattr(args, attribute) == 120
+    assert args.format == (".webp", "WEBP")
+
+
+def test_convert_help_lists_short_options(capsys):
+    with pytest.raises(SystemExit) as error:
+        cli.init_parser().parse_args(["im", "convert", "--help"])
+
+    assert error.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "-w PX, --width PX" in help_text
+    assert "-H PX, --height PX" in help_text
+    assert "-f EXT, --format EXT" in help_text

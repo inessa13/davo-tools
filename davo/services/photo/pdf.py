@@ -669,6 +669,17 @@ def _get_page_text(page: Any) -> str:
     raise RuntimeError("PyMuPDF page object does not support text API")
 
 
+def _get_page_text_status(page: Any) -> str:
+    kinds = set()
+    for span in page.get_texttrace():
+        if any(not chr(char[0]).isspace() for char in span["chars"]):
+            hidden = span["type"] == 3 or span["opacity"] == 0
+            kinds.add("hidden" if hidden else "text")
+    if len(kinds) == 2:
+        return "mixed"
+    return next(iter(kinds), "-")
+
+
 def _get_page_drawings(page: Any) -> List[Any]:
     if hasattr(page, "get_drawings"):
         return list(page.get_drawings())
@@ -795,6 +806,7 @@ def _inspect_page_raster_placements(
             placements.append(
                 {
                     "xref": xref,
+                    "rect": rect,
                     "width_px": width_px,
                     "height_px": height_px,
                     "image_bytes": image_bytes,
@@ -813,9 +825,10 @@ def _classify_page_type(
     has_text: bool,
     has_vector: bool,
     raster_placements: Sequence[Dict[str, Any]],
-    page_area: float,
-    raster_coverage_threshold: float,
+    has_ocr_background: bool,
 ) -> str:
+    if has_ocr_background:
+        return "raster+ocr"
     raster_count = len(raster_placements)
     if not has_text and not has_vector and raster_count == 0:
         return "empty"
@@ -874,7 +887,7 @@ def inspect_pages(
             for page_idx in page_indices:
                 page = doc.load_page(page_idx)
                 page_rect = _get_page_rect(page)
-                page_area = _rect_area(page_rect)
+                text_status = _get_page_text_status(page)
                 has_text = bool(_get_page_text(page).strip())
                 has_vector = bool(_get_page_drawings(page))
                 raster_placements = _inspect_page_raster_placements(doc, page)
@@ -885,12 +898,27 @@ def inspect_pages(
                         key=lambda item: item["area_pt"],
                     )
 
+                raster_count = len(raster_placements)
+                has_ocr_background = False
+                if raster_count == 1 and text_status == "hidden" and not has_vector:
+                    visible_rect = page_rect
+                    if hasattr(page, "derotation_matrix"):
+                        visible_rect = page_rect * page.derotation_matrix
+                    bounds = fitz.Rect(dominant["rect"])
+                    visible_area = _rect_area(visible_rect)
+                    has_ocr_background = visible_area > 0 and (
+                        _rect_area(bounds & fitz.Rect(visible_rect))
+                        >= visible_area * raster_coverage_threshold
+                    )
+
+                text_layers = {"-": 0, "text": 1, "hidden": 1, "mixed": 2}[
+                    text_status
+                ]
                 page_type = _classify_page_type(
                     has_text,
                     has_vector,
                     raster_placements,
-                    page_area,
-                    raster_coverage_threshold,
+                    has_ocr_background,
                 )
                 x_resolution = None
                 y_resolution = None
@@ -929,6 +957,8 @@ def inspect_pages(
                         "quality": quality,
                         "orientation": orientation,
                         "page_size": _format_page_size(page_rect, pt=pt),
+                        "text": text_status,
+                        "layer_count": raster_count + int(has_vector) + text_layers,
                     }
                 )
     except (OSError, RuntimeError, ValueError) as exc:
@@ -952,6 +982,7 @@ def format_page_info_report(
         "Quality",
         "Orientation",
         "PageSize",
+        "Text",
     ]
     table_rows = []
     for row in rows:
@@ -961,15 +992,20 @@ def format_page_info_report(
             page = f"{row['page']:0{width}d}/{total_pages:0{width}d}"
         else:
             page = str(row["page"])
+        page_type = row["type"]
+        layer_count = row.get("layer_count", 0)
+        if layer_count > 1:
+            page_type = f"{page_type} ({layer_count})"
         table_rows.append(
             [
                 page,
-                row["type"],
+                page_type,
                 row["resolution"],
                 row["image_size_px"],
                 row.get("quality", "-"),
                 row["orientation"],
                 row["page_size"],
+                row.get("text", "-"),
             ]
         )
 
@@ -979,6 +1015,8 @@ def format_page_info_report(
             widths[idx] = max(widths[idx], len(value))
 
     if table:
+        if compact:
+            widths[-1] = max(widths[-1], len("hidden"))
         border = "+{}+".format("+".join("-" * (width + 2) for width in widths))
 
         def format_row(row: Sequence[str]) -> str:
@@ -1809,6 +1847,78 @@ def _render_page_jpeg_bytes(
         return output.getvalue()
 
 
+def _flatten_background(page, background, fitz, dpi, quality, grayscale):
+    text_types = {"fill-text", "stroke-text", "ignore-text"}
+    objects = page.get_bboxlog(layers=True)
+    if any(layer or kind == "fill-shade" for kind, _, layer in objects):
+        return False
+
+    visible_text = []
+    for kind, bounds, _ in objects:
+        rect = fitz.Rect(bounds)
+        if kind in {"fill-text", "stroke-text"}:
+            visible_text.append(rect)
+        elif kind not in text_types and any(
+            rect.intersects(text) for text in visible_text
+        ):
+            return False
+
+    text = page.get_text()
+    rotation = page.rotation
+    page.set_rotation(0)
+    background.set_rotation(0)
+    for copy, options in (
+        (background, dict(images=0, graphics=0, text=0)),
+        (page, dict(images=1, graphics=2, text=1)),
+    ):
+        copy.add_redact_annot(copy.rect, fill=False, cross_out=False)
+        copy.apply_redactions(**options)
+    if (
+        page.get_text() != text
+        or any(kind not in text_types for kind, _ in page.get_bboxlog())
+        or any(kind in text_types for kind, _ in background.get_bboxlog())
+    ):
+        return False
+
+    image = _render_page_jpeg_bytes(background, fitz, dpi, quality, grayscale)
+    page.insert_image(page.rect, stream=image, keep_proportion=False, overlay=False)
+    page.set_rotation(rotation)
+    return True
+
+
+def _copy_compressed_text_page(src, index, out_doc, fitz, dpi, quality, grayscale):
+    with fitz.open() as result, fitz.open() as background:
+        result.insert_pdf(src, from_page=index, to_page=index)
+        page = result[0]
+        if page.get_image_info():
+            background.insert_pdf(
+                src, from_page=index, to_page=index, annots=False, widgets=False
+            )
+            if page.first_annot or page.first_widget or not _flatten_background(
+                page, background[0], fitz, dpi, quality, grayscale
+            ):
+                result.delete_page(0)
+                result.insert_pdf(src, from_page=index, to_page=index)
+                _rewrite_pdf_images(result, dpi, quality, grayscale)
+        out_doc.insert_pdf(result)
+
+
+def _rewrite_pdf_images(doc, dpi, quality, grayscale):
+    if not hasattr(doc, "rewrite_images"):
+        raise RuntimeError("PyMuPDF document does not support image rewrite API")
+    doc.rewrite_images(
+        dpi_threshold=dpi + 1,
+        dpi_target=dpi,
+        quality=quality,
+        lossy=True,
+        lossless=True,
+        bitonal=True,
+        color=True,
+        gray=True,
+        set_to_gray=grayscale,
+    )
+
+
 def _rebuild_pdf_pages(
     src: Any,
     fitz: Any,
@@ -1816,10 +1926,16 @@ def _rebuild_pdf_pages(
     dpi: int,
     quality: int,
     grayscale: bool = False,
+    keep_text: bool = False,
 ) -> None:
     with fitz.open() as out_doc:
         for page_idx in range(src.page_count):
             page = src.load_page(page_idx)
+            if keep_text and page.get_texttrace():
+                _copy_compressed_text_page(
+                    src, page_idx, out_doc, fitz, dpi, quality, grayscale
+                )
+                continue
             page_rect = _get_page_rect(page)
             width_pt, height_pt = _rect_dimensions(page_rect)
             image_bytes = _render_page_jpeg_bytes(
@@ -1844,6 +1960,8 @@ def _rebuild_pdf_pages(
                     "PyMuPDF page object does not support image insertion API"
                 )
 
+        if keep_text:
+            out_doc.subset_fonts()
         out_doc.save(output_path, garbage=3, deflate=True, clean=True)
 
 
@@ -2465,6 +2583,10 @@ def compress_file(
     verbose: bool = False,
     rewrite: bool = False,
     rename_processed: bool = False,
+    *,
+    separate_dir: bool = False,
+    keep_text: bool = False,
+    protected_inputs: Iterable[str] = (),
 ) -> bool:
     fitz = _import_fitz("compression")
 
@@ -2474,14 +2596,14 @@ def compress_file(
     normalized_dpi = _normalize_compress_dpi(dpi)
     normalized_quality = _normalize_compress_quality(quality)
 
-    automatic_output = output_path is None
-    if automatic_output:
+    automatic_output = output_path is None or separate_dir
+    if output_path is None:
         output_path = _default_output(
             input_file, f"_compressed_{normalized_dpi}dpi"
         )
     if not _allow_output_targets(
         "compress",
-        [input_file],
+        [input_file, *protected_inputs],
         [output_path],
         rewrite=rewrite,
         automatic_output=automatic_output,
@@ -2496,6 +2618,8 @@ def compress_file(
         return False
 
     try:
+        if separate_dir:
+            os.makedirs(os.path.dirname(output_path), exist_ok=True)
         with _open_pdf(fitz, input_file, "compress") as doc:
             if rebuild:
                 _rebuild_pdf_pages(
@@ -2505,23 +2629,11 @@ def compress_file(
                     dpi=normalized_dpi,
                     quality=normalized_quality,
                     grayscale=grayscale,
+                    keep_text=keep_text,
                 )
             else:
-                if not hasattr(doc, "rewrite_images"):
-                    raise RuntimeError(
-                        "PyMuPDF document does not support image rewrite API"
-                    )
-
-                doc.rewrite_images(
-                    dpi_threshold=normalized_dpi + 1,
-                    dpi_target=normalized_dpi,
-                    quality=normalized_quality,
-                    lossy=True,
-                    lossless=True,
-                    bitonal=True,
-                    color=True,
-                    gray=True,
-                    set_to_gray=grayscale,
+                _rewrite_pdf_images(
+                    doc, normalized_dpi, normalized_quality, grayscale
                 )
                 doc.save(output_path, garbage=3, deflate=True, clean=True)
             _log_compress_size_report(input_file, output_path)

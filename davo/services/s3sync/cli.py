@@ -11,6 +11,13 @@ from . import conf, const, handlers, utils
 logger = logging.getLogger(__name__)
 
 
+def _positive_int(value):
+    value = int(value)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return value
+
+
 def _command(command_name, commands):
     if isinstance(commands, dict):
         return commands.get(command_name, command_name)
@@ -163,7 +170,7 @@ def init_parser(parser=None, subparsers=None, commands=()):
             "--threads",
             action="store",
             default=0,
-            type=int,
+            type=_positive_int,
             help="threads count",
         )
         cmd.add_argument(
@@ -214,7 +221,33 @@ def init_parser(parser=None, subparsers=None, commands=()):
     if not commands or "cache-update" in commands:
         name = _command("cache-update", commands)
         cmd = subparsers.add_parser(name, help="update cache")
+        cmd.add_argument("path", nargs="?", help="path relative to cwd")
         cmd.set_defaults(func=handlers.on_cache_update)
+
+    if not commands or "unicode" in commands:
+        name = _command("unicode", commands)
+        cmd = subparsers.add_parser(
+            name,
+            help="audit and repair Unicode-normalized S3 keys",
+        )
+        unicode_commands = cmd.add_subparsers(
+            dest="unicode_command",
+            required=True,
+        )
+
+        check = unicode_commands.add_parser(
+            "check",
+            parents=[p_root],
+            help="check for non-NFC S3 keys",
+        )
+        check.set_defaults(func=handlers.on_unicode_check)
+
+        fix = unicode_commands.add_parser(
+            "fix",
+            parents=[p_root],
+            help="repair safely verifiable non-NFC S3 keys",
+        )
+        fix.set_defaults(func=handlers.on_unicode_fix)
 
     return parser
 
