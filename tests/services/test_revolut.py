@@ -26,7 +26,7 @@ class _PdfDocument(list):
 
 
 def _word(x, y, value):
-    return (x, y, 0, 0, value, 0, 0, 0)
+    return (x, y, x + len(value) * 5, y + 8, value, 0, 0, 0)
 
 
 def _words(x, y, value):
@@ -82,14 +82,16 @@ def _header_words(language):
     ]
 
 
-def _row(date, description, *, money_out="", money_in="", balance, y):
+def _row(
+    date, description, *, money_out="", money_in="", balance, y, balance_x=500
+):
     words = _words(10, y, date)
     words.extend(_words(120, y, description))
     if money_out:
-        words.append(_word(300, y, money_out))
+        words.extend(_words(300, y, money_out))
     if money_in:
-        words.append(_word(390, y, money_in))
-    words.append(_word(500, y, balance))
+        words.extend(_words(390, y, money_in))
+    words.extend(_words(balance_x, y, balance))
     return words
 
 
@@ -210,6 +212,49 @@ def test_revolut_parses_english_months_and_decimal_points(mocker):
         "Coffee Shop",
     ]
     assert [row[5] for row in rows] == ["10.25", "-6.00"]
+
+
+def test_revolut_reads_right_aligned_balances_crossing_header(mocker):
+    page = _first_page(
+        "ru",
+        ("0,50€", "20,00€", "2 100,00€", "2 080,50€"),
+        [
+            _row(
+                "1 нояб. 2026г.", "Пополнение", money_in="2 100,00€",
+                balance="2 100,50€", balance_x=497, y=220,
+            ),
+            _row(
+                "2 нояб. 2026г.", "Покупка", money_out="20,00€",
+                balance="2080,50€", balance_x=497, y=250,
+            ),
+        ],
+    )
+    _mock_pdf(mocker, [page])
+
+    rows = revolut.parse_statement("statement.pdf")
+
+    assert [(row[5], row[9]) for row in rows] == [
+        ("2100.00", "2100.50"),
+        ("-20.00", "2080.50"),
+    ]
+
+
+@pytest.mark.parametrize("balance", ["", "80,00€"])
+def test_revolut_rejects_rows_with_both_debit_and_credit(mocker, balance):
+    page = _first_page(
+        "ru",
+        ("100,00€", "20,00€", "0,00€", "80,00€"),
+        [
+            _row(
+                "1 нояб. 2026г.", "Покупка", money_out="20,00€",
+                money_in="80,00€", balance=balance, y=220,
+            ),
+        ],
+    )
+    _mock_pdf(mocker, [page])
+
+    with pytest.raises(errors.UserError, match="Invalid Revolut transaction"):
+        revolut.parse_statement("statement.pdf")
 
 
 @pytest.mark.parametrize(
