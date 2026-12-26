@@ -3,6 +3,7 @@ import argparse
 import logging
 import logging.config
 import os
+import sys
 
 from . import errors, services, settings, utils, version
 from .services import inventory
@@ -355,7 +356,8 @@ def init_parser():
     )
 
     cmd = subparsers.add_parser(
-        "cit", help="run git commands on multiple repos"
+        "cit", help="run git commands on multiple repos", add_help=False,
+        allow_abbrev=False,
     )
     services.git_tools.init_parser(cmd)
 
@@ -466,6 +468,9 @@ def _run_revo2csv(namespace):
 
 def main():
     logging.config.dictConfig(settings.LOGGING)
+    if sys.argv[1:2] == ["cit"]:
+        services.git_tools.main(sys.argv[2:], prog="davo cit")
+        return
     parser = init_parser()
     utils.cli.run_parser(parser, use_completion=True)
 

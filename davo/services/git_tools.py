@@ -1,6 +1,9 @@
 import argparse
 import logging
 import os
+import shlex
+import subprocess
+import sys
 
 import yaml
 
@@ -17,6 +20,20 @@ CLR_FAIL = "\033[91m"
 CLR_ENDC = "\033[0m"
 CLR_BOLD = "\033[1m"
 CLR_UNDERLINE = "\033[4m"
+
+FLAG_OPTIONS = {
+    "--cit-verbose": {"action": "store_true"},
+    "--cit-search": {"action": "store_true", "help": "auto discover projects"},
+    "--cit-all": {"action": "store_true", "help": "use all projects"},
+    "--cit-help": {"action": "help", "help": "show wrapper help and exit"},
+}
+VALUE_OPTIONS = {
+    "--cit-tag": {"action": "append", "help": "use projects with tag"},
+    "--cit-work-dir": {"help": "set the workspace directory"},
+    "--cit-exclude-dir": {
+        "action": "append", "help": "exclude a directory by default on init"
+    },
+}
 
 
 class CitError(davo.errors.BaseError):
@@ -70,10 +87,10 @@ def _handler(args, argv):
     logger.info("CWD: {}".format(cwd))
 
     if sum(map(bool, (args.search, args.tag, args.all))) > 1:
-        raise CitError("Cannot use --all/--search/--tag together")
+        raise CitError("Cannot use --cit-all/--cit-search/--cit-tag together")
 
-    args.init = "init" in argv
-    if args.search or args.init:
+    init = bool(argv) and argv[0] == "init"
+    if args.search or init:
         logger.info("Searching for projects")
         conf["projects"] = []
         for f in os.listdir(cwd):
@@ -87,18 +104,14 @@ def _handler(args, argv):
                     }
                 )
 
-    if args.init:
+    if init:
         return _init(conf, cwd, args.exclude_dir)
 
     if not conf.get("projects"):
         raise CitError("There is no projects.")
 
-    if argv:
-        cmd = " ".join(argv)
-    else:
-        cmd = "st"
-
-    print(">{}git {}{}".format(CLR_OKBLUE, cmd, CLR_ENDC))
+    cmd = argv or ["st"]
+    print(">{}{}{}".format(CLR_OKBLUE, shlex.join(["git", *cmd]), CLR_ENDC))
     last_result = 0
     for project in conf["projects"]:
         if args.tag:
@@ -107,9 +120,10 @@ def _handler(args, argv):
         elif not project.get("default") and not args.all:
             continue
         print("[{}{}{}]".format(CLR_WARNING, project["name"], CLR_ENDC))
-        result = os.system(
-            "git -C {} {}".format(os.path.join(cwd, project["path"]), cmd)
-        )
+        result = subprocess.run(
+            ["git", "-C", os.path.join(cwd, project["path"]), *cmd],
+            check=False,
+        ).returncode
         if result and result == last_result:
             logger.error(
                 "{}Repeating errors, breaking{}".format(CLR_FAIL, CLR_ENDC)
@@ -118,38 +132,41 @@ def _handler(args, argv):
         last_result = result
 
 
-def init_parser(parser=None):
+def init_parser(parser=None, *, prog=None):
     if parser is None:
-        parser = argparse.ArgumentParser()
-
-    parser.add_argument("-V", "--verbose", action="store_true")
-    parser.add_argument(
-        "-S", "--search", action="store_true", help="auto discover projects"
-    )
-    parser.add_argument(
-        "-a", "--all", action="store_true", help="use all projects"
-    )
-    parser.add_argument(
-        "-T", "--tag", action="append", help="use projects with tag"
-    )
-    parser.add_argument("-C", "--work-dir", action="store")
-    parser.add_argument("-X", "--exclude-dir", action="append")
-    parser.add_argument("cmd", nargs="*", default="")
-    parser.set_defaults(
-        func=lambda namespace: _handler(
-            args=namespace,
-            argv=namespace.cmd,
+        parser = argparse.ArgumentParser(
+            prog=prog,
+            add_help=False,
+            allow_abbrev=False,
+            usage="%(prog)s [wrapper options] [init | git arguments ...]",
         )
-    )
+    for option, kwargs in (FLAG_OPTIONS | VALUE_OPTIONS).items():
+        dest = option.removeprefix("--cit-").replace("-", "_")
+        parser.add_argument(option, dest=dest, **kwargs)
     return parser
 
 
-def main():
-    parser = init_parser()
-    args, argv = parser.parse_known_args()
+def _parse_args(parser, argv):
+    end = 0
+    while end < len(argv):
+        option, equals, _ = argv[end].partition("=")
+        if option in VALUE_OPTIONS:
+            end += 1 if equals else 2
+        elif option in FLAG_OPTIONS:
+            end += 1
+        else:
+            break
+    return parser.parse_args(argv[:end]), argv[end:]
+
+
+def main(argv=None, *, prog=None):
+    parser = init_parser(prog=prog)
+    if argv is None:
+        argv = sys.argv[1:]
+    args, git_args = _parse_args(parser, argv)
 
     try:
-        _handler(args, argv)
+        _handler(args, git_args)
     except CitError as e:
         logger.error(CLR_FAIL + e.args[0] + CLR_ENDC)
 
