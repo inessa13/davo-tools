@@ -1,12 +1,11 @@
 name: Release version
-run-name: Release version ${{ github.event.pull_request.head.sha }} on ${{ github.event.pull_request.base.sha }}
+run-name: Release version ${{ github.event.pull_request.head.sha || github.sha }} on ${{ github.event.pull_request.base.sha || github.event.before }}
 
 on:
   pull_request:
     branches: [master]
-  pull_request_target:
+  push:
     branches: [master]
-    types: [closed]
 
 permissions: {}
 
@@ -32,36 +31,34 @@ jobs:
         run: |
           git fetch --no-tags origin "refs/pull/$PR/merge"
           test "$(git rev-parse FETCH_HEAD)" = "$MERGE"
-          if [ "$BASE" = a206946a66e059b68c037ff9493700ef2d3b5bbc ]; then
-            test "$(git ls-remote --exit-code origin refs/heads/master | cut -f1)" = "$BASE"
-            test "$(git show -s --format=%P "$MERGE")" = "$BASE $HEAD_SHA"
-            git diff --exit-code "$BASE" "$MERGE" -- pyproject.toml uv.lock davo/version.py
-            git cat-file -e "$MERGE:scripts/release_version.py"
-            exit 0
-          fi
           python3 -I scripts/release_version.py check "$BASE" "$HEAD_SHA" "$MERGE"
 
   tag:
     name: Tag verified merge
-    if: github.event_name == 'pull_request_target' && github.event.pull_request.merged == true
+    if: github.event_name == 'push' && !github.event.forced && !github.event.created && !github.event.deleted
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: master
+          ref: ${{ github.event.before }}
           fetch-depth: 0
-      - name: Validate the recorded merge using its first parent
+      - name: Verify the merged PR and tag its exact merge commit
+        shell: bash
         env:
-          MERGE: ${{ github.event.pull_request.merge_commit_sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.before }}
+          MERGE: ${{ github.sha }}
         run: |
-          base=$(git rev-parse "$MERGE^1")
-          if [ "$base" = a206946a66e059b68c037ff9493700ef2d3b5bbc ]; then
-            git diff --exit-code "$base" "$MERGE" -- pyproject.toml uv.lock davo/version.py
-            exit 0
-          fi
-          git show "$base:scripts/release_version.py" > "$RUNNER_TEMP/check.py"
-          python3 -I "$RUNNER_TEMP/check.py" tag "$base" "$HEAD_SHA" "$MERGE"
+          # A push alone is insufficient. Require a unique merged PR for this SHA.
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/$MERGE/pulls" |
+            jq -er --arg repo "$GITHUB_REPOSITORY" --arg merge "$MERGE" '
+              map(select(.state == "closed" and .merged_at != null
+                         and .base.repo.full_name == $repo and .base.ref == "master"
+                         and .merge_commit_sha == $merge))
+              | if length == 1 then .[0].head.sha else error("Expected one merged PR") end
+              | select(test("^[0-9a-f]{40}$"))')
+          python3 -I scripts/release_version.py tag "$BASE" "$head" "$MERGE"
