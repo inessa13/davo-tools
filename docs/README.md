@@ -4,6 +4,7 @@ Entry point for human-written docs in davo-tools. **Trust:** implementation wins
 
 | Path | Role |
 | --- | --- |
+| [`releases.md`](releases.md) | Version preparation and tag recovery. |
 | [`roadmap.md`](roadmap.md) | Priority and sequencing (Now / Next / Later / Ideas); [process](shared/docs/conventions/roadmap-process.md). |
 | [`specs/`](specs/) | Per-change specs (date, type, slug in filename). |
 | [`shared/`](shared/) | Git submodule — **shared policies and conventions**; use for agent context and global rules. |

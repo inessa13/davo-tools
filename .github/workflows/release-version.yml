@@ -1,0 +1,67 @@
+name: Release version
+run-name: Release version ${{ github.event.pull_request.head.sha }} on ${{ github.event.pull_request.base.sha }}
+
+on:
+  pull_request:
+    branches: [master]
+  pull_request_target:
+    branches: [master]
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  check:
+    name: Check release version
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+      - name: Check the proposed merge with the base validator
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE: ${{ github.sha }}
+          PR: ${{ github.event.number }}
+        run: |
+          git fetch --no-tags origin "refs/pull/$PR/merge"
+          test "$(git rev-parse FETCH_HEAD)" = "$MERGE"
+          if [ "$BASE" = a206946a66e059b68c037ff9493700ef2d3b5bbc ]; then
+            test "$(git ls-remote --exit-code origin refs/heads/master | cut -f1)" = "$BASE"
+            test "$(git show -s --format=%P "$MERGE")" = "$BASE $HEAD_SHA"
+            git diff --exit-code "$BASE" "$MERGE" -- pyproject.toml uv.lock davo/version.py
+            git cat-file -e "$MERGE:scripts/release_version.py"
+            exit 0
+          fi
+          python3 -I scripts/release_version.py check "$BASE" "$HEAD_SHA" "$MERGE"
+
+  tag:
+    name: Tag verified merge
+    if: github.event_name == 'pull_request_target' && github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          fetch-depth: 0
+      - name: Validate the recorded merge using its first parent
+        env:
+          MERGE: ${{ github.event.pull_request.merge_commit_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          base=$(git rev-parse "$MERGE^1")
+          if [ "$base" = a206946a66e059b68c037ff9493700ef2d3b5bbc ]; then
+            git diff --exit-code "$base" "$MERGE" -- pyproject.toml uv.lock davo/version.py
+            exit 0
+          fi
+          git show "$base:scripts/release_version.py" > "$RUNNER_TEMP/check.py"
+          python3 -I "$RUNNER_TEMP/check.py" tag "$base" "$HEAD_SHA" "$MERGE"
