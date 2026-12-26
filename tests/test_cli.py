@@ -11,8 +11,9 @@ from davo.services.photo import cli as photo_cli
 @pytest.mark.parametrize("name", ["davo", "cit", "davo-photo", "davo-s3sync"])
 def test_installed_console_script_help(name, tmp_path):
     script = Path(sysconfig.get_path("scripts")) / name
+    option = "--cit-help" if name == "cit" else "--help"
     result = subprocess.run(
-        [str(script), "--help"], cwd=tmp_path, capture_output=True,
+        [str(script), option], cwd=tmp_path, capture_output=True,
         text=True, check=True,
     )
     assert f"usage: {name} " in result.stdout
@@ -502,11 +503,21 @@ def test_parser_accepts_compact_pdf_info_option(arguments):
     assert namespace.compact is True
 
 
-@pytest.mark.parametrize("option", ["-a", "--all"])
-def test_cit_parser_accepts_all_short_option(option):
-    namespace = cli.init_parser().parse_args(["cit", option])
+def test_cit_parser_registers_namespaced_options():
+    namespace = cli.init_parser().parse_args(["cit", "--cit-all"])
 
     assert namespace.all is True
+
+
+def test_cit_help_option_is_rejected_by_other_davo_commands(tmp_path):
+    script = Path(sysconfig.get_path("scripts")) / "davo"
+    result = subprocess.run(
+        [str(script), "im", "diff", "first.png", "second.png", "--cit-help"],
+        cwd=tmp_path, capture_output=True, text=True, check=False,
+    )
+
+    assert result.returncode == 2
+    assert "unrecognized arguments: --cit-help" in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -520,7 +531,6 @@ def test_cit_parser_accepts_all_short_option(option):
         ["im", "convert", "-C"],
         ["im", "recover", "-c"],
         ["im", "downscale", "-c"],
-        ["cit", "-A"],
     ],
 )
 def test_parser_rejects_removed_conflicting_short_options(arguments):

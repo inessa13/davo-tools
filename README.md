@@ -41,6 +41,31 @@ make lint         # ruff, isort (check-only), pylint
 
 With an activated venv: `source .venv/bin/activate`, then `make test` or `python -m pytest`.
 
+## Multi-repository Git
+
+`cit` and `davo cit` are equivalent. From a workspace containing Git
+repositories, run `cit init` or `davo cit init` to discover them and create
+`cit.yml`. Use `cit --cit-exclude-dir child init` to keep a discovered
+repository out of the default selection. Only a leading `init` after wrapper
+options is setup; `cit commit -m init` uses `init` as the commit message.
+
+Put wrapper options before the first Git argument. No separator is needed:
+
+```bash
+cit branch -d merged_branch
+davo cit --cit-all add -A
+cit commit -m "some message with spaces"
+cit -c color.ui=false log -- "path with spaces"
+```
+
+Existing scripts must migrate wrapper flags: `-V`/`--verbose` →
+`--cit-verbose`, `-S`/`--search` → `--cit-search`, `-a`/`--all` →
+`--cit-all`, `-T`/`--tag` → `--cit-tag`, `-C`/`--work-dir` →
+`--cit-work-dir`, and `-X`/`--exclude-dir` → `--cit-exclude-dir`.
+The old spellings are now passed to Git. Use `--cit-help` for wrapper help;
+`--help` is Git's help flag. With no Git arguments, the wrapper runs `git st`
+as before.
+
 ## Configuration
 
 `davo` reads an optional `~/Dropbox/etc/davo-tools.yaml` for settings shared
