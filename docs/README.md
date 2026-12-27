@@ -8,7 +8,7 @@ Entry point for human-written docs in davo-tools. **Trust:** implementation wins
 | [`roadmap.md`](roadmap.md) | Priority and sequencing (Now / Next / Later / Ideas); [process](shared/docs/conventions/roadmap-process.md). |
 | [`specs/`](specs/) | Per-change specs (date, type, slug in filename). |
 | [`shared/`](shared/) | Git submodule — **shared policies and conventions**; use for agent context and global rules. |
-| `context/` | Reserved for per-module live notes (`docs-layout`); add `context/README.md` when the first file appears. |
+| [`context/`](context/README.md) | Current module behavior and entry points. |
 
 Shared **documentation layout** vocabulary: [`docs/shared/docs/conventions/docs-layout.md`](shared/docs/conventions/docs-layout.md).
 

@@ -39,7 +39,7 @@ def find_project_config(start=None, section=None):
     return match
 
 
-def _load_yaml_mapping(path, optional=False):
+def _load_yaml_mapping(path, optional=False, parse_yaml=yaml.safe_load):
     """Load *path* as a YAML mapping, retaining the configuration root."""
     if path is None:
         return None
@@ -49,8 +49,8 @@ def _load_yaml_mapping(path, optional=False):
             return None
         raise errors.UserError("Missing config: {}".format(path))
     try:
-        contents = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as exc:
+        contents = parse_yaml(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, yaml.YAMLError) as exc:
         raise errors.UserError(
             "Invalid config {}: {}".format(path, exc)
         ) from exc
@@ -74,18 +74,30 @@ def deep_merge(base, override):
     return result
 
 
-def load_davo_config(start=None, user_path=None):
+def load_davo_config(
+    start=None,
+    user_path=None,
+    *,
+    project_filter=None,
+    parse_yaml=yaml.safe_load,
+):
     """Load the effective user and hierarchical project configuration.
 
     Each layer has its own path root: relative paths are expanded before the
-    project layers are merged over the user layer.
+    project layers are merged over the user layer. An optional predicate
+    restricts which project path is reported without filtering the merge.
     """
     user_path = Path(user_path or settings.CONFIG_PATH_DAVO_TOOLS).expanduser()
     project_paths = find_project_configs(start)
-    project_path = project_paths[-1] if project_paths else None
-    config = _load_yaml_mapping(user_path, optional=True) or {}
+    project_path = None
+    config = _load_yaml_mapping(
+        user_path, optional=True, parse_yaml=parse_yaml,
+    ) or {}
     for path in project_paths:
-        config = deep_merge(config, _load_yaml_mapping(path))
+        layer = _load_yaml_mapping(path, parse_yaml=parse_yaml)
+        if project_filter is None or project_filter(layer):
+            project_path = path
+        config = deep_merge(config, layer)
     return config, user_path, project_path
 
 

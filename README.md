@@ -147,6 +147,74 @@ davo s3 cache-update photos/cover.jpg
 davo s3 cache-update photos/2026
 ```
 
+## Server operations
+
+Run `davo ops map init` to create a server map in
+`~/Dropbox/etc/davo-tools.yaml`. The command adds one inactive example
+and preserves existing settings and comments. If any configuration already
+declares `ops.map`, it prints the nearest such file and leaves all files
+unchanged. Edit the YAML manually and set `active: true` on the example
+when it is ready.
+
+```yaml
+ops:
+  map:
+    ws-ru1:
+      address: 192.0.2.10
+      aliases: [ru1, ws-ru]
+      user: root
+      key: ~/.ssh/ws-ru1
+    ws-eu1:
+      address: example.com
+      port: 2222
+    ws-old:
+      address: 192.0.2.20
+      active: false
+```
+
+Only `address` is required. Each server is active by default. Primary names
+and additional aliases must be unique across the merged map, including
+inactive servers. See [the example configuration](davo-tools.example.yaml).
+
+`davo ops map list` shows the nearest file declaring `ops.map` and the
+active servers sorted by primary name. Use `davo ops map list -a` or
+`--all` to include inactive servers and see each server's status.
+
+A project can override individual fields in `.davo-tools.yaml` using the
+[configuration hierarchy](#configuration). For example, this changes the
+login for `ws-ru1` while keeping both aliases and disables `ws-eu1` locally.
+
+```yaml
+ops:
+  map:
+    ws-ru1:
+      user: deployer
+    ws-eu1:
+      active: false
+```
+
+Overriding `aliases` replaces the entire list. A key path beginning with
+`./` is relative to the file defining that key. A leading `~/` refers to
+the current user's home directory. Keep private key files on each machine.
+
+### Connect by SSH
+
+```bash
+davo ops ssh ws-ru1
+davo ops ssh ru1
+davo ops ssh ws-ru
+```
+
+All three names select the same server. The command prints the map path
+before starting the system SSH client. Review project overrides in unfamiliar
+directories because they can change the destination. An unknown name or an
+inactive server stops the command before SSH starts.
+
+The optional `user`, `port` (1–65535) and `key` fields set SSH's login,
+port and identity file. Omit them to use normal SSH settings, including
+`~/.ssh/config`, the SSH agent and password prompts. The session inherits
+the terminal and preserves host verification and the SSH exit status.
+
 ## S3 and Unicode filenames
 
 S3 synchronization uses Unicode NFC as the canonical form for object keys and
