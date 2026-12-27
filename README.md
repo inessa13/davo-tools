@@ -66,6 +66,25 @@ The old spellings are now passed to Git. Use `--cit-help` for wrapper help;
 `--help` is Git's help flag. With no Git arguments, the wrapper runs `git st`
 as before.
 
+The first selected repository runs once before any others start. If Git
+clearly rejects the invocation (for example, an unknown command or flag),
+`cit` stops launching commands. Repository-specific failures, such as a
+missing branch, don't stop the run.
+
+The remaining repositories run up to four at a time by default. Set
+`cit.workers` to a positive integer in the Davo user config or a
+`.davo-tools.yaml` at or above the invocation directory. Set it to `1` for
+interactive Git commands (prompts, editors, and pagers), or if commands
+share a Git target. This setting doesn't change `cit.yml` or repo selection.
+
+Parallel results are grouped by repository in selection order. Git stdout
+and stderr stay on their respective streams. When both streams go to a
+terminal, the first-line progress bar counts completed repositories,
+including failures. It pauses while serial Git commands use the terminal.
+Ctrl+C cancels queued and running work without rolling back changes and
+keeps completed results. Both entry points exit with `0` on success, `1`
+on Git or dispatch failure, or `130` on interruption.
+
 ## Configuration
 
 `davo` reads an optional `~/Dropbox/etc/davo-tools.yaml` for settings shared

@@ -1,5 +1,8 @@
 # Copy selected blocks to ~/Dropbox/etc/davo-tools.yaml or .davo-tools.yaml.
 # Project values override and recursively merge with user values.
+cit:
+  workers: 4  # Use 1 for interactive serial Git commands.
+
 fns:
   user_names:
     "ООО «Интернет Решения»": Озон
