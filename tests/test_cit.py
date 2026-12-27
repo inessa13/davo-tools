@@ -1,15 +1,17 @@
 import sys
-from subprocess import CompletedProcess
 
 import pytest
 import yaml
 
 from davo import cli
-from davo.services import git_tools
+from davo.services import cit_dispatch, git_tools
 
 
-@pytest.fixture(params=[("cit",), ("davo", "cit")], ids=["cit", "davo-cit"])
-def invoke_cit(request, tmp_path, monkeypatch, mocker):
+@pytest.fixture(
+    name="invoke_cit", params=[("cit",), ("davo", "cit")],
+    ids=["cit", "davo-cit"],
+)
+def fixture_invoke_cit(request, tmp_path, monkeypatch, mocker):
     entry = request.param
     main = git_tools.main if entry == ("cit",) else cli.main
     monkeypatch.chdir(tmp_path)
@@ -22,15 +24,18 @@ def invoke_cit(request, tmp_path, monkeypatch, mocker):
     return invoke
 
 
-@pytest.fixture
-def git_run(mocker):
+@pytest.fixture(name="git_run")
+def fixture_git_run(mocker):
+    process = mocker.MagicMock()
+    process.__enter__.return_value = process
+    process.poll.return_value = 0
     return mocker.patch.object(
-        git_tools.subprocess, "run", return_value=CompletedProcess([], 0)
+        cit_dispatch.subprocess, "Popen", return_value=process
     )
 
 
-@pytest.fixture
-def config(tmp_path):
+@pytest.fixture(name="config")
+def fixture_config(tmp_path):
     config_path = tmp_path / "cit.yml"
     projects = [
         {"name": "primary", "path": "main repo", "default": True,
@@ -65,36 +70,34 @@ def config(tmp_path):
     ],
 )
 def test_cit_forwards_arguments(invoke_cit, config, git_run, arguments):
-    invoke_cit(*arguments)
+    assert invoke_cit(*arguments) == 0
 
-    git_run.assert_called_once_with(
+    git_run.assert_called_once()
+    assert git_run.call_args.args == (
         ["git", "-C", str(config.parent / "main repo"), *arguments],
-        check=False,
     )
 
 
 def test_cit_default_command(invoke_cit, config, git_run):
     invoke_cit()
 
-    git_run.assert_called_once_with(
-        ["git", "-C", str(config.parent / "main repo"), "st"], check=False
+    git_run.assert_called_once()
+    assert git_run.call_args.args == (
+        ["git", "-C", str(config.parent / "main repo"), "st"],
     )
 
 
 def test_cit_all_runs_every_repo_after_repeated_failures(
-    invoke_cit, config, git_run, caplog
+    invoke_cit, config, git_run
 ):
-    git_run.side_effect = [CompletedProcess([], 1)] * 2 + [
-        CompletedProcess([], 0)
-    ]
+    git_run.return_value.poll.side_effect = [1, 1, 0]
 
-    assert invoke_cit("--cit-verbose", "--cit-all", "add", "-A") is None
+    assert invoke_cit("--cit-verbose", "--cit-all", "add", "-A") == 1
 
     assert [call.args[0] for call in git_run.call_args_list] == [
         ["git", "-C", str(config.parent / repo), "add", "-A"]
         for repo in ("main repo", "child", "other")
     ]
-    assert "Repeating errors" in caplog.text
 
 
 def test_cit_tag_and_work_dir(invoke_cit, config, git_run):
@@ -119,17 +122,19 @@ def test_cit_tag_and_work_dir(invoke_cit, config, git_run):
         ["--cit-search", "--cit-tag", "first"],
     ],
 )
+@pytest.mark.usefixtures("config")
 def test_cit_rejects_conflicting_selectors(
-    invoke_cit, config, git_run, caplog, selectors
+    invoke_cit, git_run, caplog, selectors
 ):
-    invoke_cit(*selectors, "status")
+    assert invoke_cit(*selectors, "status") == 1
 
     git_run.assert_not_called()
     message = "Cannot use --cit-all/--cit-search/--cit-tag together"
     assert message in caplog.text
 
 
-def test_cit_wrapper_help(invoke_cit, git_run, capsys):
+def test_cit_wrapper_help(invoke_cit, git_run, capsys, tmp_path):
+    (tmp_path / ".davo-tools.yaml").write_text("cit: {workers: null}")
     with pytest.raises(SystemExit) as exc:
         invoke_cit("--cit-help")
 
@@ -144,6 +149,7 @@ def test_cit_wrapper_help(invoke_cit, git_run, capsys):
 
 @pytest.mark.parametrize("excluded", [(), ("child", "another")])
 def test_cit_init(invoke_cit, tmp_path, git_run, excluded):
+    (tmp_path / ".davo-tools.yaml").write_text("cit: {workers: null}")
     projects = {"child", "another", "included"}
     for project in projects:
         (tmp_path / project / ".git").mkdir(parents=True)
@@ -169,5 +175,27 @@ def test_cit_init_as_git_argument(invoke_cit, config, git_run):
     invoke_cit(*command)
 
     expected = ["git", "-C", str(config.parent / "main repo"), *command]
-    git_run.assert_called_once_with(expected, check=False)
+    git_run.assert_called_once()
+    assert git_run.call_args.args == (expected,)
     assert config.read_bytes() == original
+
+
+@pytest.mark.parametrize("workers", ["0", "-1", "false", "2.0", "'2'", "null"])
+def test_cit_invalid_workers(invoke_cit, config, git_run, caplog, workers):
+    settings = config.parent / ".davo-tools.yaml"
+    settings.write_text(f"cit: {{workers: {workers}}}")
+
+    assert invoke_cit("status") == 1
+
+    git_run.assert_not_called()
+    assert "cit.workers must be a positive integer" in caplog.text
+
+
+@pytest.mark.usefixtures("config")
+def test_cit_launch_failure(invoke_cit, git_run, capsys):
+    git_run.side_effect = FileNotFoundError("git missing")
+
+    assert invoke_cit("--cit-all", "status") == 1
+
+    git_run.assert_called_once()
+    assert "Could not launch Git: git missing" in capsys.readouterr().err
