@@ -6,7 +6,7 @@ import os
 import sys
 
 from . import errors, services, settings, utils, version
-from .services import inventory
+from .services import inventory, ops
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +25,24 @@ def init_parser():
 
     cmd = subparsers.add_parser("conf", help="conf tools")
     services.common.init_parser(cmd, commands=("keyring",))
+
+    cmd = subparsers.add_parser("ops", help="server operations")
+    cmd.set_defaults(func=_run_ops)
+    commands = cmd.add_subparsers(required=True)
+    ssh = commands.add_parser("ssh", help="connect to an active server")
+    ssh.add_argument("alias", help="primary or additional server name")
+    ssh.set_defaults(operation=lambda args: ops.command_ssh(args.alias))
+    server_map = commands.add_parser("map", help="manage the server map")
+    maps = server_map.add_subparsers(required=True)
+    init = maps.add_parser("init", help="create an inactive example server")
+    init.set_defaults(operation=lambda _: ops.command_map_init())
+    listing = maps.add_parser("list", help="list active servers")
+    listing.add_argument(
+        "-a", "--all", action="store_true", help="include inactive servers",
+    )
+    listing.set_defaults(
+        operation=lambda args: ops.command_map_list(show_all=args.all),
+    )
 
     cmd = subparsers.add_parser("arch", help="archive tools")
     arch_subparsers = cmd.add_subparsers(title="list of commands")
@@ -379,6 +397,14 @@ def init_parser():
     )
 
     return parser
+
+
+def _run_ops(namespace):
+    try:
+        namespace.operation(namespace)
+    except errors.UserError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
 
 
 def _run_fns_extract(namespace):

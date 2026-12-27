@@ -55,3 +55,23 @@ vpn:
     work:
       handler: openvpn
       config_path: ./work.ovpn
+
+ops:
+  map:
+    ws-ru1:
+      aliases: [ru1, ws-ru]
+      address: 192.0.2.10
+      user: root
+      key: ~/.ssh/ws-ru1
+    ws-eu1:
+      aliases: [eu1, ws-eu]
+      address: example.com
+      user: deployer
+      port: 2222
+    ws-test:
+      address: test.example.com
+    ws-old:
+      aliases: [old]
+      address: 192.0.2.20
+      user: root
+      active: false
