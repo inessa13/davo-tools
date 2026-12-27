@@ -20,6 +20,25 @@ sudo apt-get install libgl1 libxslt1.1
 uv tool install --python 3.12 "davo-tools[full] @ https://github.com/inessa13/davo-tools/archive/refs/heads/master.tar.gz"
 ```
 
+### Updating davo-tools
+
+If you installed from the `master` archive above, update your existing
+installation with the same source and extras.
+
+```bash
+uv tool upgrade davo-tools
+```
+
+Repeating the original install command can report `already installed`
+because the archive URL stays the same. Add `-U` (`--upgrade`) to install
+or update the full version in one step.
+
+```bash
+uv tool install -U --python 3.12 "davo-tools[full] @ https://github.com/inessa13/davo-tools/archive/refs/heads/master.tar.gz"
+```
+
+Run `davo --version` to check the installed version.
+
 ## Development
 
 Use a **virtual environment** so tests and editable install do not touch system Python.
