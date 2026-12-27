@@ -356,7 +356,9 @@ class _Dispatch:
         for index, job in list(self.active.items()):
             if job.process is not None:
                 status = job.process.poll()
-                if status is None:
+                if status is None or (
+                    self.cursor.interrupted and status == -signal.SIGINT
+                ):
                     continue
                 job.status = status
             if job.resources:
