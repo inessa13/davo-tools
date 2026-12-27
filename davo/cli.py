@@ -467,13 +467,13 @@ def _run_revo2csv(namespace):
 
 
 def main():
-    logging.config.dictConfig(settings.LOGGING)
     if sys.argv[1:2] == ["cit"]:
-        services.git_tools.main(sys.argv[2:], prog="davo cit")
-        return
+        return services.git_tools.main(sys.argv[2:], prog="davo cit")
+    logging.config.dictConfig(settings.LOGGING)
     parser = init_parser()
     utils.cli.run_parser(parser, use_completion=True)
+    return None
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

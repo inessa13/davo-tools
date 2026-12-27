@@ -1,25 +1,18 @@
 import argparse
 import logging
 import os
-import shlex
-import subprocess
 import sys
 
 import yaml
 
-import davo
-import davo.errors
+from davo import errors
+from davo.services.cit_dispatch import dispatch
+from davo.utils.conf import load_davo_config
 
 logger = logging.getLogger(__name__)
 
-CLR_HEADER = "\033[95m"
-CLR_OKBLUE = "\033[94m"
-CLR_OKGREEN = "\033[92m"
 CLR_WARNING = "\033[93m"
-CLR_FAIL = "\033[91m"
 CLR_ENDC = "\033[0m"
-CLR_BOLD = "\033[1m"
-CLR_UNDERLINE = "\033[4m"
 
 FLAG_OPTIONS = {
     "--cit-verbose": {"action": "store_true"},
@@ -36,7 +29,7 @@ VALUE_OPTIONS = {
 }
 
 
-class CitError(davo.errors.BaseError):
+class CitError(errors.BaseError):
     pass
 
 
@@ -54,8 +47,8 @@ def _init(conf, cwd, exclude):
             project["default"] = True
         print("default: {}".format(project["default"]))
 
-    with open(config_path, "w") as f:
-        yaml.dump(conf, f)
+    with open(config_path, "w", encoding="utf-8") as config_file:
+        yaml.dump(conf, config_file)
     logger.warning("Config `cit.yml` created")
 
 
@@ -65,8 +58,8 @@ def _handler(args, argv):
     #     logger.setLevel(logging.INFO)
 
     if os.path.exists("cit.yml"):
-        with open("cit.yml") as f:
-            conf = yaml.safe_load(f)
+        with open("cit.yml", encoding="utf-8") as config_file:
+            conf = yaml.safe_load(config_file)
         logger.info("Config `cit.yml` loaded")
     else:
         conf = {}
@@ -84,7 +77,7 @@ def _handler(args, argv):
     else:
         cwd = os.getcwd()
 
-    logger.info("CWD: {}".format(cwd))
+    logger.info("CWD: %s", cwd)
 
     if sum(map(bool, (args.search, args.tag, args.all))) > 1:
         raise CitError("Cannot use --cit-all/--cit-search/--cit-tag together")
@@ -110,26 +103,29 @@ def _handler(args, argv):
     if not conf.get("projects"):
         raise CitError("There is no projects.")
 
-    cmd = argv or ["st"]
-    print(">{}{}{}".format(CLR_OKBLUE, shlex.join(["git", *cmd]), CLR_ENDC))
-    last_result = 0
+    settings, _, _ = load_davo_config()
+    cit_settings = settings.get("cit", {})
+    if not isinstance(cit_settings, dict):
+        raise CitError("Invalid configuration: cit must be a mapping")
+    workers = cit_settings.get("workers", 4)
+    if (
+        not isinstance(workers, int)
+        or isinstance(workers, bool)
+        or workers < 1
+    ):
+        raise CitError("cit.workers must be a positive integer")
+
+    selected = []
     for project in conf["projects"]:
         if args.tag:
             if not set(project["tags"]) & set(args.tag):
                 continue
         elif not project.get("default") and not args.all:
             continue
-        print("[{}{}{}]".format(CLR_WARNING, project["name"], CLR_ENDC))
-        result = subprocess.run(
-            ["git", "-C", os.path.join(cwd, project["path"]), *cmd],
-            check=False,
-        ).returncode
-        if result and result == last_result:
-            logger.error(
-                "{}Repeating errors, breaking{}".format(CLR_FAIL, CLR_ENDC)
-            )
-            # break
-        last_result = result
+        selected.append((project["name"], os.path.join(cwd, project["path"])))
+
+    cmd = argv or ["st"]
+    return dispatch(selected, cmd, workers)
 
 
 def init_parser(parser=None, *, prog=None):
@@ -166,10 +162,13 @@ def main(argv=None, *, prog=None):
     args, git_args = _parse_args(parser, argv)
 
     try:
-        _handler(args, git_args)
-    except CitError as e:
-        logger.error(CLR_FAIL + e.args[0] + CLR_ENDC)
+        return _handler(args, git_args)
+    except (CitError, errors.UserError, OSError, yaml.YAMLError) as exc:
+        logger.error("%s", exc)
+        return 1
+    except KeyboardInterrupt:
+        return 130
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
