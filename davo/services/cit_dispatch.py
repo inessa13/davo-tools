@@ -20,6 +20,9 @@ from tempfile import TemporaryDirectory
 from davo.utils.prnt import progress_bar
 
 _INTERVAL = 0.02
+_BLUE = "\033[94m"
+_YELLOW = "\033[93m"
+_RESET = "\033[0m"
 _INVOCATION_ERROR = re.compile(
     rb"(?:git: '.+' is not a git command\. See 'git --help'\."
     rb"|unknown option: \S.*"
@@ -33,6 +36,14 @@ _INVOCATION_ERROR = re.compile(
     rb"|no config key given for --config-env"
     rb"|fatal: branch name required)"
 )
+
+
+def _color(text, color, stream):
+    return f"{color}{text}{_RESET}" if stream.isatty() else text
+
+
+def print_project(name, stream):
+    print(f"[{_color(name, _YELLOW, stream)}]", file=stream, flush=True)
 
 
 class _Progress:
@@ -174,7 +185,7 @@ class _Job:
 
     def emit(self):
         if self.terminal is None:
-            print(f"[{self.name}]", flush=True)
+            print_project(self.name, sys.stdout)
         streams = (self.stdout, sys.stdout), (self.stderr, sys.stderr)
         for path, stream in streams:
             if self.terminal is not None and stream.isatty():
@@ -185,12 +196,14 @@ class _Job:
                 if stream is sys.stderr and not (
                     sys.stdout.isatty() and sys.stderr.isatty()
                 ):
-                    print(f"[{self.name}]", file=stream, flush=True)
+                    print_project(self.name, stream)
                 shutil.copyfileobj(captured, stream.buffer, 65536)
                 captured.seek(-1, os.SEEK_END)
                 if captured.read(1) != b"\n":
                     stream.buffer.write(b"\n")
                 stream.flush()
+        self.stdout.unlink()
+        self.stderr.unlink()
 
 
 def _launch(job, path, arguments, workers, interactive):
@@ -200,10 +213,13 @@ def _launch(job, path, arguments, workers, interactive):
         stdin = None if workers == 1 else subprocess.DEVNULL
         options = {}
         if interactive:
-            print(f"[{job.name}]", flush=True)
+            print_project(job.name, sys.stdout)
             job.terminal = _Terminal(resources)
             stdin = job.terminal.slave
             options["preexec_fn"] = job.terminal.claim
+        elif sys.stdout.isatty():
+            # Git can use its normal pager colors while we capture stdout.
+            options["env"] = {**os.environ, "GIT_PAGER_IN_USE": "true"}
         try:
             outputs = stdout, stderr
             if job.terminal is not None:
@@ -243,7 +259,7 @@ def _adopt_helpers():
         return
     get_subreaper, set_subreaper = 37, 36
     prctl = ctypes.CDLL(None).prctl
-    previous = ctypes.c_int()
+    previous = ctypes.c_int(0)
     changed = (
         prctl(get_subreaper, ctypes.byref(previous), 0, 0, 0) == 0
         and not previous.value
@@ -324,15 +340,9 @@ class _Dispatch:
         self.active = {}
         self.results = {}
         self.cursor = _Cursor()
-        self.banner = ">" + shlex.join(["git", *plan.arguments])
 
     def interrupt(self, *_):
         self.cursor.interrupted = True
-
-    def _show_banner(self):
-        if self.banner:
-            print(self.banner, flush=True)
-            self.banner = None
 
     def _start(self):
         index = self.cursor.started
@@ -343,7 +353,6 @@ class _Dispatch:
         )
         if self.interactive:
             self.progress.clear()
-            self._show_banner()
         if self.cursor.interrupted:
             return
         _launch(
@@ -373,27 +382,28 @@ class _Dispatch:
             self.results[index] = job
             self.cursor.failed |= bool(job.status)
             self.cursor.stopped |= job.invocation_error()
+            self._emit()
             self.progress.show(self.cursor.started - len(self.active))
 
     def _emit(self, *, final=False):
-        self._show_banner()
         while self.cursor.emitted < self.cursor.started:
             job = self.results.pop(self.cursor.emitted, None)
             if job is None and not final:
                 break
             if job is not None:
+                self.progress.clear()
                 job.emit()
             self.cursor.emitted += 1
 
     def run(self):
         previous = signal.signal(signal.SIGINT, self.interrupt)
         try:
+            command = shlex.join(["git", *self.plan.arguments])
+            print(f">{_color(command, _BLUE, sys.stdout)}", flush=True)
             if self.plan.projects:
                 self.progress.show(0)
             while not self.cursor.interrupted:
                 self._collect()
-                if not self.progress.enabled:
-                    self._emit()
                 gated = self.cursor.started == len(self.active)
                 limit = 1 if gated else self.plan.workers
                 while (

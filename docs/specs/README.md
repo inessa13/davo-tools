@@ -6,7 +6,7 @@ Per-change specifications. Naming and front matter: [`docs/shared/docs/conventio
 
 | Spec | Status |
 | --- | --- |
-| [Incremental terminal output for cit](20261227-bug-cit-terminal-output.md) | draft |
+| [Incremental terminal output for cit](20261227-bug-cit-terminal-output.md) | implemented |
 | [Python 3.12 and S3 compatibility](20261215-feature-python312.md) | implemented |
 | [Automatic bank PDF conversion](20261214-feature-pdf2csv.md) | implemented |
 | [`20261203-bug-s3-unicode-normalization.md`](20261203-bug-s3-unicode-normalization.md) | implemented |

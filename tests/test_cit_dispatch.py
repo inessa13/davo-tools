@@ -220,6 +220,69 @@ def test_stops_launches_after_later_error(entry, workspace, fake_git):
     assert not (repos[4] / "started").exists()
 
 
+def test_terminal_prints_ready_blocks_in_order(
+    entry, workspace, fake_git, monkeypatch, tmp_path
+):
+    root, repos = workspace(4)
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    fake_git('''
+        if repo.name in ("repo-1", "repo-3"):
+            wait_for(repo / "release")
+        print(f"out-{repo.name}")
+        print(f"err-{repo.name}", file=sys.stderr)
+    ''')
+
+    with pexpect.spawn(entry[0], [*entry[1:], "command"], cwd=root,
+                       encoding="utf-8", timeout=10) as child:
+        child.expect_exact(">\x1b[94mgit command\x1b[0m")
+        child.expect_exact("0/4")
+        child.expect_exact("\r\x1b[2K[\x1b[93mrepo-0\x1b[0m]")
+        child.expect_exact("out-repo-0\r\nerr-repo-0\r\n")
+        child.expect_exact("1/4")
+        child.expect_exact("2/4")
+        assert "repo-2" not in str(child.before)
+        capture, = tmp_path.glob("cit-*")
+        assert not list(capture.glob("0.*"))
+        assert (capture / "2.out").exists()
+
+        (repos[1] / "release").touch()
+        for index in (1, 2):
+            child.expect_exact(f"[\x1b[93mrepo-{index}\x1b[0m]")
+            child.expect_exact(f"out-repo-{index}\r\nerr-repo-{index}\r\n")
+        child.expect_exact("3/4")
+        (repos[3] / "release").touch()
+        child.expect_exact("out-repo-3\r\nerr-repo-3\r\n")
+        child.expect_exact("4/4\r\x1b[2K")
+        child.expect(pexpect.EOF)
+        assert "repo-" not in str(child.before)
+        child.close()
+        assert child.exitstatus == 0
+
+
+def test_real_git_terminal_colors(entry, workspace, monkeypatch):
+    root, repos = workspace(1)
+    init_git(repos[0])
+    git(repos[0], "config", "color.branch.current", "red")
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    command = ["branch", "--list", "main"]
+    for args, expected in (
+        (command, "* \x1b[31mmain\x1b[m"),
+        (["-c", "color.ui=false", *command], "* main"),
+        ([*command, "--no-color"], "* main"),
+    ):
+        with pexpect.spawn(entry[0], [*entry[1:], *args], cwd=root,
+                           encoding="utf-8", timeout=10) as child:
+            child.expect(pexpect.EOF)
+            assert expected in str(child.before)
+            child.close()
+            assert child.exitstatus == 0
+
+    redirected = run(entry, root, *command)
+    assert "[repo-0]\n* main\n" in redirected.stdout
+    assert "\x1b" not in redirected.stdout + redirected.stderr
+
+
 def test_terminal_progress_and_cancellation_after_fan_out(
     entry, workspace, fake_git
 ):
@@ -244,15 +307,17 @@ def test_terminal_progress_and_cancellation_after_fan_out(
     with pexpect.spawn(entry[0], [*entry[1:], "command"], cwd=root,
                        encoding="utf-8", timeout=10) as child:
         child.expect_exact("0/6")
-        assert "[repo-0]" not in str(child.before)
+        assert "repo-0" not in str(child.before)
+        child.expect_exact("[\x1b[93mrepo-0\x1b[0m]")
         child.expect_exact("2/6")
         assert "finished" not in str(child.before)
         child.sendcontrol("c")
-        child.expect_exact(["[repo-0]"])
-        child.expect_exact("[repo-2]")
-        child.expect_exact("finished")
         child.expect(pexpect.EOF)
-        assert "[repo-4]" not in str(child.before)
+        remaining = str(child.before)
+        assert "repo-0" not in remaining
+        assert remaining.count("[\x1b[93mrepo-2\x1b[0m]") == 1
+        assert remaining.count("finished") == 1
+        assert "repo-4" not in remaining
         child.close()
         assert child.exitstatus == 130
     assert not (repos[5] / "started").exists()
@@ -314,6 +379,7 @@ def test_serial_terminal_and_layered_settings(
     with pexpect.spawn(entry[0], [*entry[1:], "command"], cwd=root,
                        encoding="utf-8", timeout=10) as child:
         child.expect_exact("0/2")
+        child.expect_exact("[\x1b[93mrepo-0\x1b[0m]")
         child.expect_exact("Prompt: ")
         if interrupt:
             child.sendcontrol("c")
@@ -345,6 +411,8 @@ def test_progress_is_omitted_when_one_stream_is_redirected(
         child.close()
         assert child.exitstatus == 0
     redirected = (root / "redirected").read_text()
+    assert "\x1b" not in redirected
+    assert "[\x1b[93mrepo-0\x1b[0m]" in live
     assert "\x1b[2K" not in redirected + live
     assert "1/1" not in redirected + live
     assert ("on stdout" in redirected) == (redirect == "1")

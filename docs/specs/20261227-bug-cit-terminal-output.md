@@ -1,5 +1,5 @@
 ---
-status: draft
+status: implemented
 type: bug
 slug: cit-terminal-output
 date: 2026-12-27

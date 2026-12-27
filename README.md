@@ -96,10 +96,14 @@ The remaining repositories run up to four at a time by default. Set
 interactive Git commands (prompts, editors, and pagers), or if commands
 share a Git target. This setting doesn't change `cit.yml` or repo selection.
 
-Parallel results are grouped by repository in selection order. Git stdout
-and stderr stay on their respective streams. When both streams go to a
-terminal, the first-line progress bar counts completed repositories,
-including failures. It pauses while serial Git commands use the terminal.
+Each repository's output appears as a block as soon as it finishes and all
+earlier repositories in selection order have printed. Git stdout and stderr
+stay on their respective streams. In a terminal, the command is blue and
+repository names are yellow. Git controls its own colors.
+
+When both streams go to a terminal, the progress bar below the results counts
+all completed repositories, including failures and those waiting to print.
+It pauses while serial Git commands use the terminal.
 Ctrl+C cancels queued and running work without rolling back changes and
 keeps completed results. Both entry points exit with `0` on success, `1`
 on Git or dispatch failure, or `130` on interruption.
