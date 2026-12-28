@@ -6,13 +6,10 @@ import sys
 import yaml
 
 from davo import errors
-from davo.services.cit_dispatch import dispatch
+from davo.services.cit_dispatch import dispatch, print_project
 from davo.utils.conf import load_davo_config
 
 logger = logging.getLogger(__name__)
-
-CLR_WARNING = "\033[93m"
-CLR_ENDC = "\033[0m"
 
 FLAG_OPTIONS = {
     "--cit-verbose": {"action": "store_true"},
@@ -40,7 +37,7 @@ def _init(conf, cwd, exclude):
 
     conf["root"] = cwd
     for project in conf["projects"]:
-        print("[{}{}{}]".format(CLR_WARNING, project["name"], CLR_ENDC))
+        print_project(project["name"], sys.stdout)
         if exclude:
             project["default"] = project["path"] not in exclude
         else:
