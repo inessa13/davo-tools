@@ -511,7 +511,7 @@ def test_upload_task_receives_nfc_name_from_update(monkeypatch):
         yield []
 
     monkeypatch.setattr(workers, "ThreadPool", Pool)
-    monkeypatch.setattr(handlers.reprint, "output", output)
+    monkeypatch.setattr("davo.utils.prnt.progress_output", output)
     monkeypatch.setattr(conf, "get", lambda _key: 1)
     files = {
         "й.txt": {

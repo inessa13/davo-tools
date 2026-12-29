@@ -51,6 +51,10 @@ advisories (`WARN`) and unavailable checks with reasons (`SKIP`).
 Without a public key, check examines existing entries and restrictions.
 With one, it also compares SHA256 fingerprints, ignoring comments.
 
+In a terminal, both commands use bold headings and colour the status
+labels, summary counts and readiness message. Set `NO_COLOR` to disable
+formatting. Files and pipes always receive plain text.
+
 Both commands check the remote system interpreter before loading the host
 script. The System section reports `FAIL` below 3.6 and stops even with
 `--force`. Python 3.6–3.8 gets `WARN` with a recommendation to upgrade.

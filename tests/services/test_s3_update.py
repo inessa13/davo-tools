@@ -201,7 +201,7 @@ def test_update_summary_uses_completed_task_results(tmp_path, monkeypatch):
         yield [""] * initial_len
 
     monkeypatch.setitem(conf._CONFIG, "THREAD_MAX_COUNT", 1)
-    monkeypatch.setattr(handlers.reprint, "output", output)
+    monkeypatch.setattr("davo.utils.prnt.progress_output", output)
 
     summary = handlers._update(  # pylint: disable=protected-access
         object(),

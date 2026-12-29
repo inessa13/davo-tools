@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -10,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pexpect
 import pytest
 
 from davo import cli, settings
@@ -95,6 +97,79 @@ def test_host_cli(server, monkeypatch, capsys, alias, address):
     assert base64.b64encode(line.encode()).decode() in out
     assert '/run/user/1001/docker.sock' in out
     assert '[WARN]' in out and 'Server is ready' in out
+
+
+@pytest.mark.parametrize('action', ['check', 'prepare'])
+def test_host_report_styles(monkeypatch, capsys, action):
+    target = SimpleNamespace(address='example.org', name='web', port=22)
+    checks = [
+        ('Tools', 'OK', 'Git', ''),
+        ('Tools', 'FAIL', 'Docker', 'Install Docker'),
+        ('Tools', 'WARN', 'Python', ''),
+        ('Tools', 'SKIP', 'Compose', ''),
+    ]
+    prepare = action == 'prepare'
+    reports = [{'phase': 'Preflight' if prepare else '', 'checks': checks}]
+    if prepare:
+        reports.append({'phase': 'Final diagnostics', 'checks': checks[:1]})
+    data = {'login': 'root', 'reports': reports, 'host_key': KEY}
+
+    def render(tty):
+        monkeypatch.setattr(sys.stdout, 'isatty', lambda: tty)
+        assert report.display(target, PATH, data) == (0 if prepare else 1)
+        return capsys.readouterr().out
+
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    plain = render(False)
+    assert '\033' not in plain
+    styled = render(True)
+    assert re.sub(r'\033\[\d+m', '', styled) == plain
+    assert (
+        '\033[1mTools\033[0m\n'
+        '  \033[92m[OK]\033[0m    Git\n'
+        '  \033[91m[FAIL]\033[0m  Docker\n'
+        '  \033[93m[WARN]\033[0m  Python\n'
+        '  \033[96m[SKIP]\033[0m  Compose\n\n'
+        '\033[1mSummary:\033[0m '
+        '\033[92m1\033[0m passed, \033[91m1\033[0m failed, '
+        '\033[93m1\033[0m warnings, \033[96m1\033[0m skipped\n'
+        '\033[91mServer is not ready.\033[0m\n\n'
+        '\033[1mRecommendations\033[0m\n  - Install Docker\n'
+    ) in styled
+    assert '\nDEPLOY_HOST=example.org\n' in styled
+    assert f'\nexample.org {KEY}\n' in styled
+    if prepare:
+        assert '\033[1mPreflight\033[0m\n' in styled
+        assert '\033[1mFinal diagnostics\033[0m\n' in styled
+        assert '\033[92mServer is ready.\033[0m\n' in styled
+    for value in ('', '1'):
+        monkeypatch.setenv('NO_COLOR', value)
+        assert render(True) == plain
+
+
+def test_no_color_through_cli_exit(server, monkeypatch):
+    (server / 'servers.yaml').rename(server / settings.PROJECT_CONFIG_NAME)
+    ssh = server / 'ssh'
+    ssh.write_text(
+        '#!/bin/sh\n'
+        'cat >/dev/null\n'
+        'echo \'{"login":"root","reports":[{"phase":"","checks":'
+        '[["System","OK","Ubuntu",""]]}]}\'\n',
+        encoding='utf-8',
+    )
+    ssh.chmod(0o755)
+    monkeypatch.setenv('HOME', str(server))
+    monkeypatch.setenv('PATH', f'{server}{os.pathsep}{os.environ["PATH"]}')
+    monkeypatch.setenv('NO_COLOR', '1')
+    with pexpect.spawn(
+        sys.executable,
+        ['-m', 'davo.cli', 'ops', 'host', 'check', 'app'],
+        encoding='utf-8',
+    ) as child:
+        output = child.read()
+    assert child.exitstatus == 0, output
+    assert 'Server is ready.' in output
+    assert '\033' not in output
 
 
 @pytest.mark.usefixtures('server')

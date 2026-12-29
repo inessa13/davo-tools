@@ -21,4 +21,4 @@ None.
 
 ## Impact
 
-Only the local host report, its tests and operator documentation change. Remote diagnostics, provisioning, exit codes and dependencies stay the same.
+The local host report, tests and operator documentation change. Photo and S3 progress displays defer terminal initialization to keep host output clean through process exit. Remote diagnostics, provisioning, exit codes and dependencies stay the same.
