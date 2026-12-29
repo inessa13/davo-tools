@@ -1,7 +1,15 @@
 """Guarded provisioning steps included only in the prepare payload."""
 
+import fcntl
+import json
+import os
+import tempfile
 import time
 from pathlib import Path
+
+from .proxy import DAEMON, daemon_settings
+from .runtime import CI, CI_HOME, CI_KEYS, CI_OPTIONS, PROFILE
+from .transfer import transfer_proxy
 
 PACKAGES = (
     'docker-ce', 'docker-ce-cli', 'containerd.io', 'docker-ce-rootless-extras',
@@ -56,14 +64,21 @@ def _installed(host, packages):
 
 
 def _packages(host):
+    # Existing live checkouts must pass inspection without package changes.
+    if host.proxy is True and host.transfer_uid is not None:
+        return
+
     def apt(*args):
         host.run('apt-get', *args, required=True, timeout=1200)
 
     _check_repository()
     host.progress('system packages')
-    host.run(
-        'systemctl', 'mask', 'docker.service', 'docker.socket', required=True,
-    )
+    proxy = host.proxy is True
+    if not proxy:
+        host.run(
+            'systemctl', 'mask', 'docker.service', 'docker.socket',
+            required=True,
+        )
     install = (
         '-y', '--no-remove', '--no-install-recommends',
         '-o', 'DPkg::Lock::Timeout=120', 'install',
@@ -73,14 +88,28 @@ def _packages(host):
         'dbus-user-session', 'libpam-systemd', 'slirp4netns', 'iptables',
         'fuse-overlayfs', 'python3-venv', 'kmod',
     )
+    packages = PACKAGES
+    if proxy:
+        dependencies = dependencies[:4] + ('iproute2', 'openssh-client')
+        packages = PACKAGES[:3] + ('docker-compose-plugin',)
     if not _installed(host, dependencies):
         apt('update', '--error-on=any')
         apt(*install, *dependencies)
+    if proxy and (host.running or _installed(host, packages)):
+        return
     host.progress('Docker packages')
     _repository(host)
-    if not _installed(host, PACKAGES):
+    if not _installed(host, packages):
         apt('update', '--error-on=any')
-        apt(*install, '--no-upgrade', *PACKAGES)
+        if proxy:
+            host.run('systemctl', 'mask', '--runtime', 'docker.service',
+                     'docker.socket', required=True)
+        try:
+            apt(*install, '--no-upgrade', *packages)
+        finally:
+            if proxy:
+                host.run('systemctl', 'unmask', '--runtime', 'docker.service',
+                         'docker.socket', required=True)
 
 
 def ensure_subids(host):
@@ -122,6 +151,8 @@ def _account(host):
     if password.stdout.split()[1:2] != ['L']:
         host.run('passwd', '-l', 'deployer', required=True)
     host.safe_home(host.uid)
+    if host.proxy is True:
+        return
     ensure_subids(host)
     host.progress('authorized_keys')
     host.user(
@@ -217,8 +248,94 @@ def install_uv(host):
 
 
 def provision(host):
+    if host.proxy is not True or not Path(host.path).exists():
+        _prepare(host)
+        return
+    lock = os.open(str(host.path), os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _prepare(host)
+    finally:
+        os.close(lock)
+
+
+def _prepare(host):
     _packages(host)
+    if host.proxy is True and host.transfer_uid is not None:
+        transfer_proxy(host, _setup)
+    else:
+        _setup(host)
+
+
+def _setup(host):
+    if not PROFILE.exists():
+        with PROFILE.open('x', encoding='ascii') as marker:
+            marker.write(f'{host.profile}\n{host.path}\n')
     _account(host)
-    _directory(host)
-    setup_rootless(host)
-    install_uv(host)
+    if host.proxy is not True or host.transfer_uid is None:
+        _directory(host)
+    ensure_identity(host)
+    if host.proxy is True:
+        _proxy_ci(host)
+        _start_engine(host)
+    else:
+        setup_rootless(host)
+        install_uv(host)
+
+
+def ensure_identity(host):
+    """Create a single key pair as its owner without replacing either file."""
+    if host.git_key:
+        return
+    host.progress('outgoing Git identity')
+    host.user(
+        'bash', '-ec',
+        'umask 077; mkdir -p .ssh; chmod 700 .ssh; '
+        'tmp=$(mktemp -d .ssh/key.XXXXXXXX); '
+        'trap \'rm -f "$tmp/id" "$tmp/id.pub"; rmdir "$tmp"\' EXIT; '
+        'ssh-keygen -q -t ed25519 -N "" -C davo-git -f "$tmp/id"; '
+        'ln -T "$tmp/id" .ssh/id_ed25519; '
+        'ln -T "$tmp/id.pub" .ssh/id_ed25519.pub',
+        required=True,
+    )
+
+
+def _proxy_ci(host):
+    host.progress('restricted proxy CI')
+    if host.run('id', '-u', CI).returncode:
+        host.run(
+            'useradd', '--no-create-home', '--user-group', '--shell',
+            '/bin/sh', '--home-dir', str(CI_HOME), CI, required=True,
+        )
+    CI_HOME.mkdir(mode=0o755, exist_ok=True)
+    CI_KEYS.parent.mkdir(mode=0o755, exist_ok=True)
+    host.ci_account()
+    host.guard(True)
+    if not host.installed:
+        with CI_KEYS.open('a', encoding='utf-8') as stream:
+            if stream.tell():
+                stream.write('\n')
+            stream.write(f'{CI_OPTIONS} {host.key}\n')
+        CI_KEYS.chmod(0o644)
+
+
+def _start_engine(host):
+    if host.running:
+        return
+    host.progress('system Docker')
+    settings = daemon_settings()
+    DAEMON.parent.mkdir(mode=0o755, exist_ok=True)
+    if settings.get('userland-proxy') is not False:
+        settings['userland-proxy'] = False
+        with tempfile.TemporaryDirectory(dir=DAEMON.parent) as directory:
+            candidate = Path(directory) / 'daemon.json'
+            candidate.write_text(json.dumps(settings, indent=2) + '\n')
+            candidate.chmod(DAEMON.stat().st_mode if DAEMON.exists()
+                            else 0o600)
+            result = host.run('dockerd', '--validate', '--config-file',
+                              str(candidate))
+            if result.returncode:
+                raise ValueError('Docker rejected the daemon configuration')
+            candidate.replace(DAEMON)
+    host.run('systemctl', 'enable', '--now', 'docker.service',
+             required=True, timeout=120)

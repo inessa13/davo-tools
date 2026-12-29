@@ -1,9 +1,12 @@
 """Send a self-contained Python program through verified OpenSSH."""
 
 import json
+import os
 import re
 import shlex
 import subprocess
+import sys
+import tempfile
 from importlib.resources import files
 from pathlib import Path
 
@@ -58,12 +61,95 @@ def public_key(filename):
     return key
 
 
+def _publish_pair(staged, private, public):
+    # Hard links create each name exclusively, even after a concurrent write.
+    staged_public = staged.with_suffix('.pub')
+    os.link(staged_public, public)
+    try:
+        os.link(staged, private)
+    except OSError:
+        if os.path.samestat(staged_public.stat(), public.lstat()):
+            public.unlink()
+        raise
+
+
+def _generate_key(filename):
+    if not filename or filename.endswith(os.sep):
+        raise ValueError('Expected a local private key filename')
+    try:
+        private = Path(filename).expanduser().absolute()
+    except RuntimeError as exc:
+        raise ValueError('Cannot expand the local CI key path') from exc
+    public = Path(f'{private}.pub')
+    for path in (private, public):
+        if os.path.lexists(path):
+            raise ValueError(
+                f'Refusing to overwrite {path}. Choose a new path or '
+                'reuse a verified CI key with --public-key.',
+            )
+
+    private.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=private.parent) as directory:
+        staged = Path(directory) / 'key'
+        result = subprocess.run(
+            ['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'davo-ci',
+             '-f', str(staged)],
+            stdin=subprocess.DEVNULL, capture_output=True, check=False,
+        )
+        if result.returncode:
+            raise ValueError('ssh-keygen failed to generate the local CI key')
+        staged.chmod(0o600)
+        key = public_key(staged.with_suffix('.pub'))
+        _publish_pair(staged, private, public)
+
+    print(
+        f'Generated local CI key {private} without a passphrase. '
+        f'For retries use --public-key {shlex.quote(str(public))}',
+        file=sys.stderr,
+    )
+    return key
+
+
+def _payload(modules):
+    # Inline sibling imports in dependency order for the isolated interpreter.
+    source = '\n'.join(
+        files(__package__).joinpath(name + '.py').read_text('utf-8')
+        for name in modules
+    )
+    return re.sub(
+        r'^from \.\w+ import (?:\([^)]*\)|.+)$', '', source, flags=re.M,
+    )
+
+
+def _program(args, key):
+    modules = ['runtime', 'caddy', 'proxy', 'remote']
+    if args.project:
+        worker = _payload(['repositories', 'caddy', 'applications',
+                           'checkout'])
+        return (
+            _payload(modules + ['project'])
+            + f'\nproject_main({args.target!r}, {args.prepare!r},'
+            f' {worker!r})\n'
+        )
+    apply = 'None'
+    if args.prepare:
+        modules.extend(['repositories', 'transfer', 'provision'])
+        apply = 'provision'
+    return (
+        _payload(modules)
+        + f'\nmain({args.path!r}, {key!r}, {args.force!r}, {apply}, '
+        f'{args.profile!r}, creds={args.creds!r})\n'
+    )
+
+
 def execute(server, args):
     if not re.fullmatch(r'(/[A-Za-z0-9_][\w.-]*){2,}', args.path, re.ASCII):
         raise ValueError('Expected an absolute service path such as /opt/www')
     key = None
     if args.public_key is not None:
         key = public_key(args.public_key)
+    elif getattr(args, 'generate_key', None) is not None:
+        key = _generate_key(args.generate_key)
     command = [
         'ssh', '-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
         '-o', 'ClearAllForwardings=yes', '-o', 'ConnectTimeout=15',
@@ -77,14 +163,7 @@ def execute(server, args):
             command.extend([flag, str(value)])
     command.extend(['--', server.address, _REMOTE])
 
-    source = files(__package__).joinpath('remote.py').read_text('utf-8')
-    apply = 'None'
-    if args.prepare:
-        source += '\n' + files(__package__).joinpath('provision.py').read_text(
-            'utf-8',
-        )
-        apply = 'provision'
-    source += f'\nmain({args.path!r}, {key!r}, {args.force!r}, {apply})\n'
+    source = _program(args, key)
     result = subprocess.run(
         command, text=True, input=source, stdout=subprocess.PIPE, check=False,
     )
@@ -93,6 +172,8 @@ def execute(server, args):
             f'SSH or remote interpreter failed (exit {result.returncode})',
         )
     data = json.loads(result.stdout)
-    if not isinstance(data, dict) or not data.get('reports'):
+    if not isinstance(data, dict) or not (
+        data.get('reports') or args.creds and 'ci_keys' in data
+    ):
         raise errors.UserError('Missing host report')
     return data

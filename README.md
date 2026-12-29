@@ -200,7 +200,7 @@ and additional aliases must be unique across the merged map, including
 inactive servers. See [the example configuration](davo-tools.example.yaml).
 
 `davo ops map list` shows the nearest file declaring `ops.map` and the
-active servers sorted by primary name. Use `davo ops map list -a` or
+active servers sorted by primary name, with an optional Profile column. Use `davo ops map list -a` or
 `--all` to include inactive servers and see each server's status.
 
 A project can override individual fields in `.davo-tools.yaml` using the
@@ -244,20 +244,55 @@ Use an active alias and verify the server fingerprint independently before
 adding it to your SSH known_hosts. Host commands require a trusted host key,
 noninteractive SSH authentication and Python 3.6 or later at
 `/usr/bin/python3` on the target. Python 3.6–3.8 produces a warning.
-Both commands recommend 3.9 or later and leave system Python unchanged.
+Host commands recommend 3.9 or later and leave system Python unchanged.
 
 ```bash
-davo ops host check ws-public
-davo ops host prepare ws-public --public-key ~/.ssh/ws-public-deploy.pub
+davo ops host check ws-public -p deployer
+davo ops host prepare ws-public -p deployer --public-key ~/.ssh/ws-public-deploy.pub
+davo ops host creds ws-public
 davo ops host check ws-public --public-key ~/.ssh/ws-public-deploy.pub
 ```
 
-The default service path is `/opt/www`. Both commands accept `--path PATH`.
+For a new CI key, replace `--public-key ~/.ssh/ws-public-deploy.pub` on
+the prepare command with `--generate-key ~/.ssh/ws-public-deploy`. This
+creates a local Ed25519 pair without a passphrase. Only the public key
+goes to the host. Keep the private file secure and use the `.pub` file
+with `--public-key` on subsequent runs.
+
+Starting with 1.12.0, host and project commands require a profile from
+`-p/--profile` or the server's `ops.map` record, in that order. A successful
+host preparation saves a missing profile. Map and SSH commands still work
+without one. Use `host creds` for public keys, CI fingerprints and known_hosts.
+The credentials report works before preparation.
+
 Preparation requires root or passwordless sudo on Ubuntu LTS with systemd.
-It installs a restricted deployer key, rootless Docker, Compose, Buildx and
-uv. Review existing state before resuming with `prepare --force`.
-See [host preparation and CI migration](docs/context/ops.md#deployment-hosts)
-for safety checks, exit codes, networking and project-specific steps.
+Choose `deployer` for rootless Docker, Compose, Buildx and uv under a
+deployment account with service directory `/opt/www`. Choose `proxy` for
+system Docker, Compose and `/opt/reverse-proxy`. Use `--path` for a custom
+host directory. Review existing state before resuming with `--force`.
+For proxy hosts, `--force` can also [transfer a verified running checkout](docs/context/ops.md#transfer-an-existing-reverse-proxy-checkout)
+from the SSH operator to deployer, including its Git metadata.
+Profile conversion is forbidden. Proxy CI remains disabled pending a
+separately reviewed deployment handler.
+
+### Prepare a checkout
+
+Configure [ops.projects](davo-tools.example.yaml) in the same YAML hierarchy.
+Register the outgoing public key from `davo ops host creds HOST` with
+the Git provider. For a first SSH connection, `project prepare` verifies
+GitHub or Bitbucket Cloud against a published Ed25519 host key and saves
+it for deployer after a successful repository read. No interactive SSH
+login to the server is needed. Changed keys require independent review.
+
+```bash
+davo ops project check ws-public ws2 --environment public-site
+davo ops project prepare ws-public ws2 --environment public-site
+```
+
+Preparation preserves clean existing revisions, creates missing templates
+and reports remaining application inputs separately. It never deploys.
+See [the operator guide](docs/context/ops.md#project-preparation) for
+project requirements and exit codes.
 
 ## S3 and Unicode filenames
 

@@ -1,0 +1,7 @@
+"""Protocol fixture only. No code path here performs a deployment."""
+import re
+import sys
+
+raise SystemExit(0 if re.fullmatch(
+    r'deploy /opt/reverse-proxy [a-f0-9]{40} staging', sys.argv[1],
+) else 1)
