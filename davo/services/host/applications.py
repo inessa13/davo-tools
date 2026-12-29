@@ -307,6 +307,10 @@ class Application:
             '--config', str(caddy), cwd=self.root,
         )
         if result.returncode == 127:
+            if (source == CADDYFILE and self.job.target.get('verified_handler')
+                    and self.job.target.get('caddy_sources') == [source]):
+                self.ready(True, 'Caddyfile verified by active v1 handler')
+                return
             self.job.checks.append((
                 'Application', 'SKIP', 'Caddyfile syntax — CLI unavailable',
                 'Verify that deployer can run caddy adapt on the host.',

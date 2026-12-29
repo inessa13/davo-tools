@@ -1,6 +1,7 @@
 """System Docker probes shared by host and project diagnostics (3.6+)."""
 
 import grp
+import hashlib
 import json
 import os
 import pwd
@@ -18,9 +19,40 @@ PORTS = ('80/tcp', '443/tcp', '443/udp')
 PENDING = 'Proxy deployment unconfirmed. Await the reverse-proxy handler.'
 
 
+HANDLER = Path('/usr/local/libexec/reverse-proxy')
+HANDLER_SHA = (
+    '42970ba23845fc9e36e833964fcc66567bd0edc2d9f1ed514f65195f1811591a'
+)
+FORCED = f'restrict,command="{HANDLER} client"'
+PROXY_ROOT = Path('/opt/reverse-proxy')
+
+
+def trusted_handler():
+    if HANDLER.is_symlink() or not HANDLER.is_file():
+        return False
+    for path in (HANDLER, *HANDLER.parents):
+        info = path.lstat()
+        if info.st_uid or info.st_mode & 0o022 or path.is_symlink():
+            return False
+    return (
+        stat.S_IMODE(HANDLER.stat().st_mode) == 0o755
+        and hashlib.sha256(HANDLER.read_bytes()).hexdigest() == HANDLER_SHA
+    )
+
+
+def handler_ready(host):
+    if not host.handler or host.path != PROXY_ROOT:
+        return False
+    result = run(str(HANDLER), 'check', timeout=90)
+    return not result.returncode and bool(re.fullmatch(
+        r'v1 /opt/reverse-proxy deployer davo/reverse-proxy:staging '
+        r'[a-f0-9]{40}', result.stdout.strip(),
+    ))
+
+
 def ci_account(host):
     host.group = 'Restricted proxy CI'
-    host.checks.append((host.group, 'WARN', PENDING, PENDING))
+    host.handler = False
     for path in (CI_HOME.parent, CI_HOME, CI_KEYS.parent, CI_KEYS):
         if path.is_symlink():
             raise ValueError('Unsafe proxy CI symlink')
@@ -52,7 +84,10 @@ def ci_account(host):
             'test', '!', '-w', '/run/docker.sock', account=account,
         ).returncode == 0
     host.check(safe, 'Isolated CI account without sudo or Docker', guard=True)
+    host.handler = safe and host.path == PROXY_ROOT and trusted_handler()
     host.keys()
+    if not host.handler:
+        host.checks.append((host.group, 'WARN', PENDING, PENDING))
 
 
 def _unique(pairs):
@@ -113,15 +148,19 @@ def publications(path, sources=None):
         item = json.loads(details.stdout)[0]
         labels = item['Config'].get('Labels') or {}
         prefix = 'com.docker.compose.'
+        work = labels.get(prefix + 'project.working_dir') or ''
+        snapshot = path == PROXY_ROOT and re.fullmatch(
+            r'/var/lib/reverse-proxy/[a-f0-9]{40}', work,
+        ) and trusted_handler()
         approved = (
             labels.get(prefix + 'project') == path.name
             and labels.get(prefix + 'service') == 'caddy'
-            and labels.get(prefix + 'project.working_dir') == str(path)
+            and (work == str(path) or snapshot)
             and labels.get(prefix + 'project.config_files')
-            == str(path / 'compose.yaml')
+            == str(Path(work) / 'compose.yaml')
         )
         if approved and sources is not None:
-            sources.append(live_caddy_bind(path, item))
+            sources.append(live_caddy_bind(Path(work), item))
         ports = item['NetworkSettings']['Ports'] or {}
         for target, bindings in ports.items():
             for binding in bindings or []:

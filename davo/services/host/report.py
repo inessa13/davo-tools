@@ -133,7 +133,12 @@ def display(server, path, data, *, creds=False):
         if data.get('error'):
             print(data['error'])
         if data.get('profile') == 'proxy':
-            print('Proxy deployment unconfirmed. Await the handler.')
+            if data.get('restricted_handler'):
+                print('Restricted proxy handler and CI command detected.')
+            else:
+                print('Restricted proxy handler or CI command unconfirmed.')
+            print('Verify application readiness with '
+                  f'davo ops project check {server.name} reverse-proxy.')
         _socket(data)
         return int(bool(data.get('error')))
     for item in data['reports']:

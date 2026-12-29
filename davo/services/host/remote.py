@@ -12,7 +12,7 @@ import stat
 import sys
 from pathlib import Path
 
-from .proxy import ci_account, system_engine
+from .proxy import FORCED, ci_account, system_engine
 from .runtime import (
     CI_HOME,
     CI_KEYS,
@@ -165,6 +165,7 @@ class Host:  # pylint: disable=too-many-instance-attributes
         self.codename = ''
         self.stage = 'preflight'
         self.installed = False
+        self.handler = False
         self.has_uv = False
         self.running = False
         self.allow_transfer = False
@@ -311,7 +312,10 @@ class Host:  # pylint: disable=too-many-instance-attributes
             if digest:
                 safe = restricted(line)
                 if self.proxy:
-                    safe = line.startswith(CI_OPTIONS + ' ')
+                    enabled = self.handler and line.startswith(FORCED + ' ')
+                    safe = enabled or line.startswith(CI_OPTIONS + ' ')
+                    if not enabled:
+                        self.handler = False
                 keys[digest] = keys.get(digest, True) and safe
             else:
                 self.check(
@@ -320,6 +324,7 @@ class Host:  # pylint: disable=too-many-instance-attributes
                 )
         self.ci_keys = sorted(keys)
         count = len(keys)
+        self.handler = self.handler and bool(keys) and all(keys.values())
         noun = 'key' if count == 1 else 'keys'
         self.check(bool(keys), f'SSH authorized_keys ({count} {noun})')
         if self.key:
@@ -592,6 +597,10 @@ def credentials(host):
             probe()
         except (OSError, ValueError, KeyError):
             data['error'] = 'Review SSH account and key permissions.'
+    if host.proxy:
+        data['restricted_handler'] = bool(
+            host.handler and not host.blockers and 'error' not in data
+        )
     data.update(uid=host.uid, git_key=host.git_key, ci_keys=host.ci_keys,
                 git_fingerprint=host.git_fingerprint)
     for kind in ('ed25519', 'ecdsa', 'rsa'):

@@ -7,7 +7,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from .proxy import DAEMON, daemon_settings
+from .proxy import DAEMON, FORCED, daemon_settings
 from .runtime import CI, CI_HOME, CI_KEYS, CI_OPTIONS, PROFILE
 from .transfer import transfer_proxy
 
@@ -315,7 +315,8 @@ def _proxy_ci(host):
         with CI_KEYS.open('a', encoding='utf-8') as stream:
             if stream.tell():
                 stream.write('\n')
-            stream.write(f'{CI_OPTIONS} {host.key}\n')
+            options = FORCED if host.handler else CI_OPTIONS
+            stream.write(f'{options} {host.key}\n')
         CI_KEYS.chmod(0o644)
 
 

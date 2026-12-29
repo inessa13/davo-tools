@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from davo.services.host import provision, proxy, remote
+from davo.services.host import provision, proxy, remote, report
 
 
 def test_protocol():
@@ -222,3 +222,144 @@ def test_unpublished_udp_and_foreign_tcp_block(monkeypatch):
     udp = 'UNCONN 0 0 0.0.0.0:443 *:* users:(("dockerd",pid=87280,fd=3))'
     _probe(monkeypatch, host, containers, '', udp=udp)
     assert [c[1] for c in host.checks] == ['FAIL', 'FAIL', 'FAIL']
+
+
+def test_handler_binding_and_pending(monkeypatch):
+    host = remote.Host('/opt/reverse-proxy', None, 'proxy')
+    runner = Mock(return_value=_result(
+        'v1 /opt/reverse-proxy deployer davo/reverse-proxy:staging '
+        + 'a' * 40,
+    ))
+    monkeypatch.setattr(proxy, 'run', runner)
+    assert not proxy.handler_ready(host)
+    runner.assert_not_called()
+    host.handler = True
+    assert proxy.handler_ready(host)
+    runner.assert_called_once_with(str(proxy.HANDLER), 'check', timeout=90)
+    for change in ('v1', 'deployer', 'staging', '/opt/reverse-proxy'):
+        with monkeypatch.context() as context:
+            result = _result(runner.return_value.stdout.replace(change, 'bad'))
+            context.setattr(proxy, 'run', Mock(return_value=result))
+            assert not proxy.handler_ready(host)
+
+
+def test_handler_trust(tmp_path, monkeypatch):
+    binary = tmp_path / 'program'
+    binary.write_bytes(b'trusted')
+    binary.chmod(0o755)
+    monkeypatch.setattr(proxy, 'HANDLER', binary)
+    monkeypatch.setattr(proxy, 'HANDLER_SHA',
+                        proxy.hashlib.sha256(b'trusted').hexdigest())
+    original = Path.lstat
+    owner = 0
+
+    def info(path):
+        mode = original(path).st_mode if path == binary else 0o40755
+        return SimpleNamespace(st_uid=owner, st_mode=mode)
+
+    monkeypatch.setattr(Path, 'lstat', info)
+    assert proxy.trusted_handler()
+    owner = 1000
+    assert not proxy.trusted_handler()
+    owner = 0
+    binary.chmod(0o775)
+    assert not proxy.trusted_handler()
+    binary.chmod(0o755)
+    binary.write_bytes(b'changed')
+    assert not proxy.trusted_handler()
+    binary.unlink()
+    assert not proxy.trusted_handler()
+
+
+def test_host_preparation_lock(tmp_path, monkeypatch):
+    host = Mock(proxy=True, path=tmp_path)
+    prepare = Mock()
+    monkeypatch.setattr(provision, '_prepare', prepare)
+    lock = provision.os.open(str(tmp_path), provision.os.O_DIRECTORY)
+    try:
+        provision.fcntl.flock(lock, provision.fcntl.LOCK_EX)
+        with pytest.raises(BlockingIOError):
+            provision.provision(host)
+        prepare.assert_not_called()
+    finally:
+        provision.os.close(lock)
+    provision.provision(host)
+    prepare.assert_called_once_with(host)
+
+
+def test_repeat_proxy_key_and_rejected_handler(tmp_path, monkeypatch):
+    key = 'ssh-ed25519 AAAAtest'
+    home = tmp_path / 'ci'
+    keys = home / '.ssh/authorized_keys'
+    keys.parent.mkdir(parents=True)
+    monkeypatch.setattr(remote, 'CI_KEYS', keys)
+    monkeypatch.setattr(provision, 'CI_KEYS', keys)
+    monkeypatch.setattr(provision, 'CI_HOME', home)
+    monkeypatch.setattr(remote, 'fingerprint', lambda _: 'fixture')
+    host = remote.Host('/opt/reverse-proxy', key, 'proxy')
+    host.run = Mock(return_value=_result())
+    host.ci_account = host.keys
+    keys.write_text(f'{proxy.FORCED} {key}\n', 'utf-8')
+    before = keys.read_bytes()
+    host.handler = True
+    provision._proxy_ci(host)  # pylint: disable=protected-access
+    assert host.handler and host.installed and keys.read_bytes() == before
+    host.handler = False
+    with pytest.raises(RuntimeError, match='restrictions'):
+        provision._proxy_ci(host)  # pylint: disable=protected-access
+    assert keys.read_bytes() == before
+    keys.write_text(f'{remote.CI_OPTIONS} {key}\n', 'utf-8')
+    host = remote.Host('/opt/reverse-proxy', key, 'proxy')
+    host.keys()
+    host.guard(True)
+    assert host.installed and not host.handler
+
+
+@pytest.mark.parametrize('trusted', [True, False])
+def test_snapshot_bind_uses_verified_workdir(monkeypatch, trusted):
+    host = remote.Host(proxy.PROXY_ROOT, None, 'proxy')
+    work = Path('/var/lib/reverse-proxy') / ('a' * 40)
+    item = _caddy(host.path)
+    item['Config']['Labels'].update({
+        'com.docker.compose.project.working_dir': str(work),
+        'com.docker.compose.project.config_files': str(work / 'compose.yaml'),
+    })
+    item['Mounts'] = [{
+        'Type': 'bind', 'Source': str(work / 'conf/Caddyfile'),
+        'Destination': '/etc/caddy/Caddyfile', 'RW': False,
+    }]
+    monkeypatch.setattr(proxy, 'trusted_handler', lambda: trusted)
+    _probe(monkeypatch, host, {'snapshot': item}, '')
+    if trusted:
+        host.guard(True)
+        assert host.caddy_sources == ['conf/Caddyfile']
+        item['Mounts'][0]['Source'] = str(host.path / 'conf/Caddyfile')
+        _probe(monkeypatch, host, {'snapshot': item}, '')
+        assert host.caddy_sources == [None]
+    else:
+        with pytest.raises(RuntimeError, match='80/tcp'):
+            host.guard(True)
+
+
+@pytest.mark.parametrize('installed,blocked,detected', [
+    (False, False, False), (True, False, True), (True, True, False),
+])
+def test_credentials_report_command_only(
+    monkeypatch, capsys, installed, blocked, detected,
+):
+    host = remote.Host(proxy.PROXY_ROOT, None, 'proxy')
+    host.handler = installed
+    host.account_checks = host.identity = host.ci_account = Mock()
+    if blocked:
+        host.blockers.append('Unsafe account')
+    monkeypatch.setattr(remote.sys, 'argv', ['-', 'operator'])
+    monkeypatch.setattr(Path, 'read_text', Mock(side_effect=FileNotFoundError))
+    remote.credentials(host)
+    data = json.loads(capsys.readouterr().out)
+    server = SimpleNamespace(name='proxy', address='example.org', port=22)
+    report.display(server, host.path, data, creds=True)
+    text = capsys.readouterr().out
+    assert ('CI command detected' in text) == detected
+    assert ('CI command unconfirmed' in text) != detected
+    assert 'davo ops project check proxy reverse-proxy' in text
+    assert 'Await the handler' not in text
