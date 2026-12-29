@@ -6,7 +6,7 @@ import os
 import sys
 
 from . import errors, services, settings, utils, version
-from .services import inventory, ops
+from .services import host, inventory, ops
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +29,7 @@ def init_parser():
     cmd = subparsers.add_parser("ops", help="server operations")
     cmd.set_defaults(func=_run_ops)
     commands = cmd.add_subparsers(required=True)
+    host.add_commands(commands)
     ssh = commands.add_parser("ssh", help="connect to an active server")
     ssh.add_argument("alias", help="primary or additional server name")
     ssh.set_defaults(operation=lambda args: ops.command_ssh(args.alias))

@@ -25,6 +25,7 @@ These specifications describe current behaviour. Follow the [project workflow](.
 | Shared behaviour | [python-runtime](python-runtime/spec.md) | Keep installation, console entry points and optional dependencies usable on supported Python versions. |
 | Shared behaviour | [cit-terminal-output](cit-terminal-output/spec.md) | Show progress and ordered repository results for both Git wrapper entry points. |
 | SSH | [host-access](host-access/spec.md) | Let operators inspect a shared server map and connect to an active server by any of its names, with project-specific overrides. |
+| SSH | [host-preparation](host-preparation/spec.md) | Check and prepare an Ubuntu deployment host with a restricted SSH key and rootless Docker. |
 
 ## Source correspondence
 
