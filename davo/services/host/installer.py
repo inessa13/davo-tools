@@ -251,7 +251,7 @@ def install(target, dry_run, worker, pin, checks):
     if not final or volumes and volumes != final:
         raise InstallError('Caddy volume identity changed. ' + RECOVERY)
     for label in ('Caddy activated', 'Existing volumes preserved' if volumes
-                  else 'Caddy volumes created', 'HTTPS routes 8/8',
+                  else 'Caddy volumes created', 'HTTPS routes verified',
                   'Restricted CI enabled', 'Installed revision: ' + sha,
                   'Application is ready'):
         checks.append(('Verification', 'OK', label, ''))

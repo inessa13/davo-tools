@@ -151,8 +151,9 @@ Each invocation resolves its own master when selecting a target. Dry run
 fetches and inspects a temporary copy without running it. Installation
 authorizes the server to execute that master as root. It uses the existing
 outbound key, pinned SSH host and a private copy of one full commit.
-Expect matching revision, TCP 80/443 and UDP 443, eight verified HTTPS
-routes and restricted CI. Require a successful project check.
+Expect a matching revision, TCP 80/443 and UDP 443, and restricted CI.
+`HTTPS routes verified` confirms the routes defined by the installed
+revision. Require a successful project check.
 
 On an already prepared EC2 with no Caddy container, verify backups,
 certificates and origin access. Leave the old checkout and both named
