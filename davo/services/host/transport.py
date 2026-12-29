@@ -123,6 +123,14 @@ def _payload(modules):
 
 def _program(args, key):
     modules = ['runtime', 'caddy', 'proxy', 'remote']
+    if args.project:
+        worker = _payload(['repositories', 'caddy', 'applications',
+                           'checkout'])
+        return (
+            _payload(modules + ['project'])
+            + f'\nproject_main({args.target!r}, {args.prepare!r},'
+            f' {worker!r})\n'
+        )
     apply = 'None'
     if args.prepare:
         modules.extend(['repositories', 'transfer', 'provision'])

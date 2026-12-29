@@ -5,7 +5,7 @@ import sys
 from davo import errors
 from davo.services import ops
 
-from . import report, transport
+from . import report, selection, transport
 
 PATHS = {'deployer': '/opt/www', 'proxy': '/opt/reverse-proxy'}
 
@@ -30,7 +30,7 @@ def add_commands(commands):
         prepare = action == 'prepare'
         parser.set_defaults(
             func=_run, prepare=prepare, force=False, public_key=None,
-            creds=action == 'creds',
+            creds=action == 'creds', project=None,
         )
         _target(parser)
         parser.add_argument(
@@ -59,6 +59,31 @@ def add_commands(commands):
                 'from the SSH owner to deployer',
             )
 
+    group = commands.add_parser('project', help='manage project checkouts')
+    actions = group.add_subparsers(required=True)
+    for action, description in (
+        ('check', 'inspect checkout and application without writes'),
+        ('prepare', 'verify Git host keys and prepare without deploying'),
+    ):
+        parser = actions.add_parser(
+            action, help=description,
+            description=(
+                'Verify Git access and prepare the checkout and templates '
+                'without deploying. On first SSH access, verify the published '
+                'Bitbucket or GitHub host key and remember it for deployer. '
+                'Migrate a legacy Bitbucket SSH origin to ssh.bitbucket.org '
+                'after verifying repository access.'
+                if action == 'prepare' else description
+            ),
+        )
+        parser.set_defaults(
+            func=_run, prepare=action == 'prepare', force=False,
+            public_key=None, creds=False, path=None,
+        )
+        _target(parser)
+        parser.add_argument('project', choices=selection.TARGETS)
+        parser.add_argument('--environment', help='select an active target')
+
 
 def _run(args):
     try:
@@ -69,11 +94,16 @@ def _run(args):
                 f'No profile for {server.name}. Run again with '
                 '-p deployer or -p proxy.',
             )
+        if args.project:
+            args.target = selection.select(
+                args.project, args.environment, args.profile,
+            )
+            args.path = args.target['path']
         if args.path is None:
             args.path = PATHS[args.profile]
         result = transport.execute(server, args)
         status = report.display(server, args.path, result, creds=args.creds)
-        if args.prepare and not status:
+        if args.prepare and not args.project and not status:
             ops.remember_profile(server, args.profile)
     except (errors.UserError, OSError, ValueError) as exc:
         print(f'Error: {exc}', file=sys.stderr)

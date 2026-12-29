@@ -62,6 +62,7 @@ vpn:
 ops:
   map:
     ws-ru1:
+      profile: deployer
       aliases: [ru1, ws-ru]
       address: 192.0.2.10
       user: root
@@ -78,3 +79,44 @@ ops:
       address: 192.0.2.20
       user: root
       active: false
+    proxy:
+      aliases: [edge]
+      address: proxy.example.com
+      user: ubuntu
+      profile: proxy
+    harn-staging:
+      address: harn.example.com
+      user: ubuntu
+      profile: deployer
+    personal:
+      address: personal.example.com
+      user: ubuntu
+      profile: deployer
+    ws-public:
+      address: public.example.com
+      user: ubuntu
+      profile: deployer
+
+  projects:
+    harn:
+      repository: git@github.com:inessa13/harn.git
+      profile: deployer
+      environments:
+        staging: {path: /opt/harn/harn, active: true}
+    personal_site:
+      repository: git@ssh.bitbucket.org:davo/personal_site.git
+      profile: deployer
+      environments:
+        staging: {path: /opt/www/personal_site, active: true}
+    ws2:
+      repository: git@ssh.bitbucket.org:davo/ws2.git
+      profile: deployer
+      environments:
+        public-site: {path: /opt/www/ws2, active: true}
+        ru1: {path: /opt/www/ws2, active: true}
+        ru2: {path: /opt/www/ws2, active: false}
+    reverse-proxy:
+      repository: git@ssh.bitbucket.org:davo/reverse-proxy.git
+      profile: proxy
+      environments:
+        staging: {path: /opt/reverse-proxy, active: true}

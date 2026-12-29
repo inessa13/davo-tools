@@ -58,6 +58,8 @@ def _settings(server, path, data):
     print('Register the outgoing public key under GitHub or Bitbucket '
           'account SSH keys, or use repository Settings > Deploy keys '
           '(GitHub) or Access keys (Bitbucket) for read-only access.')
+    print('Paste the outgoing public key as shown. Project prepare handles '
+          'first SSH host verification on the server.')
     print('Set DEPLOY_HOST, DEPLOY_USER, DEPLOY_PATH and any DEPLOY_PORT '
           'in CI. Use DEPLOY_KNOWN_HOSTS and secret DEPLOY_SSH_KEY on '
           'GitHub, or DEPLOY_KNOWN_HOSTS_B64 and secret DEPLOY_SSH_KEY_B64 '
@@ -85,7 +87,7 @@ def _summary(counts):
     )
 
 
-def _checks(checks):
+def _checks(checks, project=False):
     counts = Counter()
     remedies = {}
     previous = None
@@ -101,7 +103,18 @@ def _checks(checks):
             remedies[remedy] = None
     _summary(counts)
     ready = bool(checks) and not (counts['FAIL'] or counts['SKIP'])
-    if ready:
+    if project:
+        prepared = not any(
+            status in ('FAIL', 'SKIP') and group != 'Application'
+            for group, status, *_ in checks
+        )
+        for outcome, yes, no in (
+            (prepared, 'Preparation complete.', 'Preparation incomplete.'),
+            (ready, 'Application is ready.', 'Application is not ready.'),
+        ):
+            print(_style(yes if outcome else no,
+                         _COLORS['OK' if outcome else 'FAIL']))
+    elif ready:
         print(_style('Server is ready.', _COLORS['OK']))
     else:
         print(_style('Server is not ready.', _COLORS['FAIL']))
@@ -126,7 +139,7 @@ def display(server, path, data, *, creds=False):
     for item in data['reports']:
         if item['phase']:
             _heading(item['phase'])
-        ready = _checks(item['checks'])
+        ready = _checks(item['checks'], data.get('project'))
     if data.get('error'):
         print(f"\nPreparation stopped: {data['error']}")
     _socket(data)
