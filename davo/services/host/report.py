@@ -87,7 +87,7 @@ def _summary(counts):
     )
 
 
-def _checks(checks, project=False):
+def _checks(checks, project=False, installation=False):
     counts = Counter()
     remedies = {}
     previous = None
@@ -114,6 +114,9 @@ def _checks(checks, project=False):
         ):
             print(_style(yes if outcome else no,
                          _COLORS['OK' if outcome else 'FAIL']))
+    elif installation:
+        if not ready:
+            print('Installation unconfirmed.')
     elif ready:
         print(_style('Server is ready.', _COLORS['OK']))
     else:
@@ -128,6 +131,14 @@ def _checks(checks, project=False):
 def display(server, path, data, *, creds=False):
     print(f'Server: {server.name} ({server.address})')
     print(f"Connected as: {data['login']}\nService path: {path}")
+    if data.get('installation'):
+        target = data['installation']
+        print(f"Project: {target['name']}")
+        print(f"Environment: {target['environment']}")
+        ready = _checks(data['reports'][0]['checks'], installation=True)
+        if ready:
+            print(data['summary'])
+        return int(not ready)
     if creds and 'ci_keys' in data:
         _settings(server, path, data)
         if data.get('error'):

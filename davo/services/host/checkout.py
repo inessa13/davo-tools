@@ -11,18 +11,8 @@ import tempfile
 from pathlib import Path
 
 from .applications import Application, Refusal
-from .repositories import repository_identity, repository_url
+from .repositories import HOST_KEYS, repository_identity, repository_url
 
-# Reviewed against https://bitbucket.org/site/ssh and GitHub's published
-# SSH fingerprints. Rotation requires a reviewed update, never a scan.
-HOST_KEYS = {
-    'ssh.bitbucket.org': (
-        'AAAAC3NzaC1lZDI1NTE5AAAAIIazEu89wgQZ4bqs3d63QSMzYVa0MuJ2e2gKTKqu+UUO'
-    ),
-    'github.com': (
-        'AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl'
-    ),
-}
 SSH = (
     'ssh -o BatchMode=yes -o StrictHostKeyChecking=yes '
     '-o UpdateHostKeys=no -o ClearAllForwardings=yes -o ConnectTimeout=15 '
@@ -382,7 +372,20 @@ class Checkout:
                       'Restore Git access and retry project prepare.')
             self.check(local_value(path, 'deployment.target') == binding,
                        'Bitbucket deployment.target', remedy)
-        app.inspect()
+        if self.target.get('install_probe'):
+            if origin.startswith('https:') or not accessible:
+                raise Refusal('Require prepared SSH access.')
+            if (git(path, 'rev-parse', '--abbrev-ref', 'HEAD')
+                    not in ('master', 'HEAD')
+                    or git(path, 'rev-parse', '--absolute-git-dir')
+                    != str(path / '.git')
+                    or git(path, 'rev-parse', '--is-shallow-repository')
+                    != 'false'
+                    or git(path, 'status', '--porcelain',
+                           '--untracked-files=all', '--ignored')):
+                raise Refusal('Require a clean prepared SSH checkout.')
+        else:
+            app.inspect()
         return True
 
     def inspect(self):

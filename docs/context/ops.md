@@ -98,7 +98,6 @@ for the two active ws2 environments. `ru2` is inactive.
 ```bash
 davo ops project check proxy reverse-proxy
 davo ops project prepare proxy reverse-proxy
-davo ops project check proxy reverse-proxy
 ```
 
 Check is read-only. Prepare verifies the Git provider's published SSH key
@@ -128,6 +127,53 @@ For ws2, review [privileged ports](https://docs.docker.com/engine/security/rootl
 and [source IP forwarding](https://docs.docker.com/engine/security/rootless/troubleshoot/#docker-run--p-does-not-propagate-source-ip-addresses)
 before switching traffic. Test nginx ACLs from allowed and denied addresses.
 Host preparation leaves firewall rules and sysctl settings unchanged.
+
+## Project installation
+
+After registering the outgoing server key in Bitbucket, require
+**Preparation complete**. Before first installation the application can
+remain pending with exit 1. An old Compose model, missing Caddy CLI,
+absent container and disabled handler are expected at this point.
+
+```bash
+davo ops project install proxy reverse-proxy --environment staging --dry-run
+davo ops project install proxy reverse-proxy
+davo ops project check proxy reverse-proxy
+```
+
+Use the saved host profile or pass `-p proxy`. Only the registered
+`davo/reverse-proxy` staging checkout at `/opt/reverse-proxy` can install.
+The v1 installer first ships in reverse-proxy 0.4.0. YAML cannot authorize
+another repository. No project files, Git client, token or SCP are needed
+on the workstation.
+
+Each invocation resolves its own master when selecting a target. Dry run
+fetches and inspects a temporary copy without running it. Installation
+authorizes the server to execute that master as root. It uses the existing
+outbound key, pinned SSH host and a private copy of one full commit.
+Expect matching revision, TCP 80/443 and UDP 443, eight verified HTTPS
+routes and restricted CI. Require a successful project check.
+
+On an already prepared EC2 with no Caddy container, verify backups,
+certificates and origin access. Leave the old checkout and both named
+volumes in place. Install also supports a fresh host without volumes.
+Stop for a single volume, foreign configuration, busy ports or a running
+legacy Caddy. For a legacy migration use the project's reviewed
+`--preview` and separately confirmed `--migrate` procedure.
+
+Repeat installation verifies the active application without switching or
+restarting it. Deploy and rollback change the application independently
+of the protected handler record in `/var/lib/reverse-proxy/installation.json`.
+Without that record only the reviewed 0.3.0 handler is recognized.
+
+If SSH breaks during activation, the outcome is unknown. Run project
+check and inspect `sudo /usr/local/libexec/reverse-proxy status` on the
+server. Keep the journal, container and volumes intact. Resolve any failed
+route or partial CI activation first. Only after reviewing fresh evidence
+and confirming the recovery action, use
+`sudo /usr/local/libexec/reverse-proxy recover --revision FULL_SHA --confirm STATUS_DIGEST`.
+For an interrupted first install use the original requested revision.
+For a failed update use the previous verified revision.
 
 ## Interpret the report
 
