@@ -22,7 +22,7 @@ standard streams and host verification under SSH control.
 ## Deployment hosts
 
 Start with a dedicated Ubuntu 22.04, 24.04 or 26.04 LTS server running
-systemd and OpenSSH with Python 3 at `/usr/bin/python3`. Check the effective
+systemd and OpenSSH with Python 3.6+ at `/usr/bin/python3`. Check the effective
 map with `davo ops map list` from a trusted working directory. Use the real
 CI address and set the port in the map when it differs from 22. Verify the
 server key against an independent source before trusting it locally. Use
@@ -51,10 +51,17 @@ advisories (`WARN`) and unavailable checks with reasons (`SKIP`).
 Without a public key, check examines existing entries and restrictions.
 With one, it also compares SHA256 fingerprints, ignoring comments.
 
+Both commands check the remote system interpreter before loading the host
+script. The System section reports `FAIL` below 3.6 and stops even with
+`--force`. Python 3.6–3.8 gets `WARN` with a recommendation to upgrade.
+Python 3.9 and later get `OK`. Neither command upgrades Python. With a
+compatible interpreter, unsupported Ubuntu releases still get all accessible
+checks. Preparation remains limited to the LTS releases listed above.
+
 | Exit | Meaning |
 | --- | --- |
-| 0 | All mandatory checks passed. |
-| 1 | Preparation stopped, a check failed or readiness remains unconfirmed. An unprivileged deployer can inspect its tools but cannot confirm sudo policy. |
+| 0 | All mandatory checks passed, possibly with warnings. |
+| 1 | Python is below 3.6, preparation stopped, a check failed or readiness remains unconfirmed. An unprivileged deployer can inspect its tools but cannot confirm sudo policy. |
 | 2 | Invalid arguments, key or map, SSH failure or unavailable remote Python. |
 
 Use root or a passwordless sudo administrator for a full report. Follow

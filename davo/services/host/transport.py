@@ -2,19 +2,40 @@
 
 import json
 import re
+import shlex
 import subprocess
 from importlib.resources import files
 from pathlib import Path
 
 from davo import errors
 
+# Older Python cannot parse the payload. Use -ESs and exclude the current
+# directory here because isolated mode (-I) itself requires Python 3.4.
+_BOOTSTRAP = """
+import sys
+sys.path = [path for path in sys.path if path]
+if sys.version_info >= (3, 6):
+    import os
+    python = '/usr/bin/python3'
+    os.execv(python, [python, '-I', '-'] + sys.argv[1:])
+
+import json
+version = '%d.%d.%d' % sys.version_info[:3]
+check = ['System', 'FAIL', 'Python ' + version + ' (requires >= 3.6)',
+         'Upgrade system Python to 3.9 or later.']
+data = {'login': sys.argv[1], 'reports': [{'phase': '', 'checks': [check]}]}
+if sys.argv[2].isdigit():
+    data['port'] = int(sys.argv[2])
+print(json.dumps(data))
+"""
+
 # Only fixed shell syntax crosses the command boundary. Pass inputs on stdin.
 _REMOTE = (
     'login=$(id -un); '
     'if [ "$(id -u)" != 0 ] && sudo -n true 2>/dev/null; then '
-    'exec sudo -n /usr/bin/python3 -I - "$login" "${SSH_CONNECTION##* }"; '
-    'fi; '
-    'exec /usr/bin/python3 -I - "$login" "${SSH_CONNECTION##* }"'
+    'set -- sudo -n; else set --; fi; '
+    f'exec "$@" /usr/bin/python3 -ESs -c {shlex.quote(_BOOTSTRAP)} '
+    '"$login" "${SSH_CONNECTION##* }"'
 )
 
 

@@ -179,10 +179,11 @@ def setup_rootless(host):
         'docker', 'context', 'inspect', 'rootless',
         '--format', '{{.Endpoints.docker.Host}}',
     )
-    endpoint = f'host=unix:///run/user/{host.uid}/docker.sock'
+    socket = f'unix:///run/user/{host.uid}/docker.sock'
+    endpoint = f'host={socket}'
     if context.returncode:
         docker('context', 'create', 'rootless', '--docker', endpoint)
-    elif context.stdout.strip() != endpoint.removeprefix('host='):
+    elif context.stdout.strip() != socket:
         docker('context', 'update', 'rootless', '--docker', endpoint)
     docker('context', 'use', 'rootless')
     for _ in range(20):

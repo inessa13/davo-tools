@@ -3,7 +3,9 @@
 import base64
 import json
 import os
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -11,7 +13,7 @@ from unittest.mock import Mock
 import pytest
 
 from davo import cli, settings
-from davo.services.host import provision, remote, transport
+from davo.services.host import provision, remote, report, transport
 
 KEY = (
     'ssh-ed25519 '
@@ -143,7 +145,7 @@ def test_invalid_public_key(server, text):
 @pytest.mark.usefixtures('server')
 @pytest.mark.parametrize(
     ('status', 'ssh_exit', 'exit_code'),
-    [('FAIL', 0, 1), ('SKIP', 0, 1), ('OK', 255, 2)],
+    [('FAIL', 0, 1), ('SKIP', 0, 1), ('OK', 255, 2), ('OK', 127, 2)],
 )
 def test_exit_codes(monkeypatch, capsys, status, ssh_exit, exit_code):
     _ssh(monkeypatch, [status, 'OK'], ssh_exit)
@@ -156,6 +158,55 @@ def test_exit_codes(monkeypatch, capsys, status, ssh_exit, exit_code):
     else:
         assert 'Server is not ready' in out.out
         assert 'fix tool' in out.out and '[OK]' in out.out
+
+
+@pytest.mark.usefixtures('server')
+@pytest.mark.parametrize('action', ['check', 'prepare'])
+def test_old_python_stops_before_parsing(monkeypatch, capsys, action):
+    run = subprocess.run
+
+    def simulate(command, **kwargs):
+        if command[0] != 'ssh':
+            return run(command, check=kwargs.pop('check'), **kwargs)
+        args = shlex.split(command[-1])
+        bootstrap = args[args.index('-c') + 1]
+        code = 'import sys\nsys.version_info = (3, 5, 10)\n'
+        return run(
+            [sys.executable, '-ESs', '-c', code + bootstrap, 'ubuntu', '2222'],
+            input='invalid syntax!', text=True, capture_output=True,
+            check=True,
+        )
+
+    monkeypatch.setattr(subprocess, 'run', simulate)
+    flags = ['--force'] if action == 'prepare' else []
+    with pytest.raises(SystemExit) as exc:
+        _run(action, 'web', '--public-key', 'ci.pub', *flags)
+    assert exc.value.code == 1
+    output = capsys.readouterr()
+    assert 'System\n  [FAIL]  Python 3.5.10 (requires >= 3.6)' in output.out
+    assert 'Summary: 0 passed, 1 failed, 0 warnings, 0 skipped' in output.out
+    assert 'Server is not ready.' in output.out
+    assert not output.err
+
+
+@pytest.mark.parametrize('minor', [6, 8, 9, 10])
+def test_python_readiness(monkeypatch, capsys, minor):
+    monkeypatch.setattr(remote.sys, 'version_info', (3, minor, 10))
+    host = remote.Host(PATH, None)
+    host.group = 'System'
+    host.python_version()
+    host.guard(False)
+    target = SimpleNamespace(address='example.org', name='web', port=22)
+    data = {'login': 'root', 'reports': [{'phase': '', 'checks': host.checks}]}
+    assert report.display(target, PATH, data) == 0
+    out = capsys.readouterr().out
+    if minor < 9:
+        assert f'[WARN]  Python 3.{minor}.10 (recommended >= 3.9)' in out
+        assert 'Summary: 0 passed, 0 failed, 1 warnings, 0 skipped' in out
+        assert 'Upgrade system Python' in out
+    else:
+        assert f'[OK]    Python 3.{minor}.10' in out
+        assert 'Summary: 1 passed, 0 failed, 0 warnings, 0 skipped' in out
 
 
 @pytest.mark.parametrize(
@@ -243,8 +294,16 @@ def test_system_docker_blocks_force(monkeypatch):
         host.guard(True)
 
 
-def test_non_admin_can_still_check_tools(monkeypatch):
-    monkeypatch.setattr(os, 'geteuid', lambda: 1001)
+@pytest.mark.parametrize('uid', [0, 1001])
+def test_old_ubuntu_still_checks_tools(monkeypatch, uid):
+    monkeypatch.setattr(remote.platform, 'freedesktop_os_release', None)
+    monkeypatch.setattr(remote.sys, 'version_info', (3, 8, 10))
+    release = (
+        '# Ubuntu\nID=ubuntu\nVERSION_ID="20.04"\nVERSION_CODENAME=focal\n'
+        'PRETTY_NAME="Ubuntu 20.04 LTS"\n'
+    )
+    monkeypatch.setattr(Path, 'read_text', Mock(return_value=release))
+    monkeypatch.setattr(os, 'geteuid', lambda: uid)
     account = SimpleNamespace(
         pw_uid=1001, pw_gid=1001, pw_dir=str(remote.HOME),
         pw_shell='/bin/bash',
@@ -258,18 +317,64 @@ def test_non_admin_can_still_check_tools(monkeypatch):
     monkeypatch.setattr(remote, 'system_docker_inactive', lambda: True)
     monkeypatch.setattr(remote, 'ranges', lambda *_: [])
     monkeypatch.setattr(remote.Host, 'keys', lambda _: None)
-    runner = Mock(return_value=subprocess.CompletedProcess([], 0, 'uv 1.0'))
+    result = subprocess.CompletedProcess([], 0, 'uv 1.0', '')
+    runner = Mock(return_value=result)
     monkeypatch.setattr(remote, 'run', runner)
     host = remote.Host(PATH, None)
     checks = host.inspect('')['checks']
-    assert any(s == 'SKIP' and 'sudo' in msg for _, s, msg, _ in checks)
+    assert checks[0][:3] == ('System', 'FAIL', 'Ubuntu 20.04 LTS')
+    assert checks[1][:2] == ('System', 'WARN')
+    assert checks[3][1] == ('OK' if uid == 0 else 'FAIL')
+    assert host.codename == 'focal'
+    assert any(group == 'Service directory' for group, *_ in checks)
+    if uid:
+        assert any(s == 'SKIP' and 'sudo' in msg for _, s, msg, _ in checks)
+        with pytest.raises(RuntimeError, match='Administrative access'):
+            host.guard(True)
     assert any(s == 'OK' and 'uv' in msg for _, s, msg, _ in checks)
     assert any('Buildx' in msg for _, _, msg, _ in checks)
-    with pytest.raises(RuntimeError, match='Administrative access'):
+    with pytest.raises(RuntimeError, match='Ubuntu 20.04'):
         host.guard(True)
 
 
-def test_retry_keeps_uv_and_existing_rootless_service(tmp_path):
+@pytest.mark.parametrize('minor', [6, 8, 9])
+def test_deployer_credentials(monkeypatch, minor):
+    monkeypatch.setattr(remote.sys, 'version_info', (3, minor, 0))
+    monkeypatch.setattr(os, 'geteuid', lambda: 0)
+    monkeypatch.setattr(os, 'getgrouplist', lambda *_: [1002, 1003])
+    account = SimpleNamespace(
+        pw_uid=1001, pw_gid=1002, pw_dir='/home/deployer',
+    )
+    runner = Mock(side_effect=FileNotFoundError('missing command'))
+    monkeypatch.setattr(subprocess, 'run', runner)
+    with pytest.raises(RuntimeError, match='missing command'):
+        remote.run('uv', '--version', account=account, required=True)
+    runner.assert_called_once()
+    command, = runner.call_args.args
+    options = runner.call_args.kwargs
+    assert options['cwd'] == options['env']['HOME'] == account.pw_dir
+    if minor < 9:
+        assert command == (
+            '/usr/bin/setpriv', '--reuid=1001', '--regid=1002',
+            '--groups=1002,1003', '--', 'uv', '--version',
+        )
+        assert not {'user', 'group', 'extra_groups'} & options.keys()
+    else:
+        assert command == ('uv', '--version')
+        assert options['user'] == 1001 and options['group'] == 1002
+        assert options['extra_groups'] == [1002, 1003]
+
+
+@pytest.mark.parametrize(
+    ('status', 'endpoint', 'action'),
+    [
+        (1, '', 'create'), (0, 'wrong', 'update'),
+        (0, 'unix:///run/user/1001/docker.sock\n', None),
+    ],
+)
+def test_retry_keeps_uv_and_existing_rootless_service(
+    tmp_path, status, endpoint, action,
+):
     unit = tmp_path / '.config/systemd/user/docker.service'
     unit.parent.mkdir(parents=True)
     unit.write_text('custom', encoding='utf-8')
@@ -277,14 +382,21 @@ def test_retry_keeps_uv_and_existing_rootless_service(tmp_path):
     host.account.pw_dir = str(tmp_path)
     host.run.return_value.stdout = 'iptables (nf_tables)'
     host.user.side_effect = [
-        subprocess.CompletedProcess([], status, '')
-        for status in (0, 0, 1, 0, 0, 0)
+        subprocess.CompletedProcess([], code, endpoint)
+        for code in (0, 0, status, 0, 0, 0)
     ]
     provision.install_uv(host)
     host.user.assert_not_called()
     provision.setup_rootless(host)
     commands = [c.args for c in host.user.call_args_list]
-    assert any('create' in command for command in commands)
+    changes = [
+        cmd for cmd in commands if 'create' in cmd or 'update' in cmd
+    ]
+    expected = (
+        'docker', 'context', action, 'rootless', '--docker',
+        'host=unix:///run/user/1001/docker.sock',
+    )
+    assert changes == ([expected] if action else [])
     assert not any('install' in command for command in commands)
     assert unit.read_text(encoding='utf-8') == 'custom'
 
