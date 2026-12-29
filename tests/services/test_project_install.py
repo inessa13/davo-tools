@@ -165,9 +165,8 @@ def test_lock_contention(tmp_path):
         os.close(fd)
 
 
-@pytest.mark.parametrize('current,dry', [(SHA, False), (None, True),
-                                         (None, False)])
-def test_phases(monkeypatch, current, dry):
+@pytest.fixture(name='phases')
+def phases_fixture(monkeypatch):
     report = {'reports': [{'checks': [
         ('Preparation', 'OK', 'prepared', ''),
         ('Application', 'FAIL', 'pending', ''),
@@ -175,7 +174,7 @@ def test_phases(monkeypatch, current, dry):
     monkeypatch.setattr(os, 'geteuid', lambda: 0)
     mocks = {}
     for name, value in [
-        ('installation_state', current), ('project_report', report),
+        ('installation_state', None), ('project_report', report),
         ('inspection_lock', None), ('proxy_volumes', {'data': 1, 'config': 2}),
         ('check_empty', None), ('verify_project', None),
         ('snapshot', (Path('/private/source'), SHA)),
@@ -183,17 +182,36 @@ def test_phases(monkeypatch, current, dry):
     ]:
         mocks[name] = Mock(return_value=value)
         monkeypatch.setattr(installer, name, mocks[name])
-    result = installer.install(TARGET, dry, '', 'key', [])
+    return mocks
+
+
+@pytest.mark.parametrize('current,dry', [(SHA, False), (None, True),
+                                         (None, False)])
+def test_phases(phases, current, dry):
+    phases['installation_state'].return_value = current
+    checks = []
+    result = installer.install(TARGET, dry, '', 'key', checks)
     if current:
-        mocks['snapshot'].assert_not_called()
+        phases['snapshot'].assert_not_called()
         assert 'Already installed' in result
     if current or dry:
-        mocks['invoke_installer'].assert_not_called()
+        phases['invoke_installer'].assert_not_called()
     else:
-        mocks['invoke_installer'].assert_called_once_with(
+        routes = [c for c in checks if c[2].startswith('HTTPS routes')]
+        assert routes == [('Verification', 'OK', 'HTTPS routes verified', '')]
+        phases['invoke_installer'].assert_called_once_with(
             Path('/private/source'), SHA, 'staging',
         )
-    assert mocks['verify_project'].called == (not dry)
+    assert phases['verify_project'].called == (not dry)
+
+
+def test_failed_verification_omits_route_success(phases):
+    phases['verify_project'].side_effect = installer.InstallError('failed')
+    checks = []
+    with pytest.raises(installer.InstallError, match='failed'):
+        installer.install(TARGET, False, '', 'key', checks)
+    phases['verify_project'].assert_called_once_with(TARGET, '', SHA)
+    assert not any(c[2].startswith('HTTPS routes') for c in checks)
 
 
 def test_execution_context(monkeypatch, tmp_path):
