@@ -4,7 +4,7 @@ import json
 import sys
 from pathlib import Path
 
-from .proxy import ENGINE, PENDING
+from .proxy import ENGINE, PENDING, handler_ready
 from .remote import Host
 from .runtime import PROFILE, run
 
@@ -58,6 +58,7 @@ def project_main(target, prepare, worker):
             raise ValueError('Host prerequisites incomplete')
         if host.proxy:
             target['caddy_sources'] = host.caddy_sources
+            target['verified_handler'] = handler_ready(host)
         target['base'] = str(base)
         target['git_fingerprint'] = host.git_fingerprint
         source = worker + f'\ncheckout_main({target!r}, {prepare!r})\n'
@@ -75,7 +76,10 @@ def project_main(target, prepare, worker):
             else:
                 host.skip('Caddy volumes', 'Verify Compose volumes first.')
             checks.append(host.checks[-1])
-            checks.append(('Application', 'FAIL', PENDING, PENDING))
+            ready = target['verified_handler'] and handler_ready(host)
+            checks.append(('Application', 'OK' if ready else 'FAIL',
+                           'Verified reverse-proxy v1' if ready else PENDING,
+                           '' if ready else PENDING))
     except (OSError, ValueError, RuntimeError, KeyError, IndexError):
         checks.append(('Preparation', 'FAIL', 'Host or checkout unavailable',
                        'Review host profile, service path and owner access.'))

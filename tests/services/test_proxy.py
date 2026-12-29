@@ -222,3 +222,66 @@ def test_unpublished_udp_and_foreign_tcp_block(monkeypatch):
     udp = 'UNCONN 0 0 0.0.0.0:443 *:* users:(("dockerd",pid=87280,fd=3))'
     _probe(monkeypatch, host, containers, '', udp=udp)
     assert [c[1] for c in host.checks] == ['FAIL', 'FAIL', 'FAIL']
+
+
+def test_handler_binding_and_pending(monkeypatch):
+    host = remote.Host('/opt/reverse-proxy', None, 'proxy')
+    runner = Mock(return_value=_result(
+        'v1 /opt/reverse-proxy deployer davo/reverse-proxy:staging '
+        + 'a' * 40,
+    ))
+    monkeypatch.setattr(proxy, 'run', runner)
+    assert not proxy.handler_ready(host)
+    runner.assert_not_called()
+    host.handler = True
+    assert proxy.handler_ready(host)
+    runner.assert_called_once_with(str(proxy.HANDLER), 'check', timeout=90)
+    for change in ('v1', 'deployer', 'staging', '/opt/reverse-proxy'):
+        with monkeypatch.context() as context:
+            result = _result(runner.return_value.stdout.replace(change, 'bad'))
+            context.setattr(proxy, 'run', Mock(return_value=result))
+            assert not proxy.handler_ready(host)
+
+
+def test_handler_trust(tmp_path, monkeypatch):
+    binary = tmp_path / 'program'
+    binary.write_bytes(b'trusted')
+    binary.chmod(0o755)
+    monkeypatch.setattr(proxy, 'HANDLER', binary)
+    monkeypatch.setattr(proxy, 'HANDLER_SHA',
+                        proxy.hashlib.sha256(b'trusted').hexdigest())
+    original = Path.lstat
+    owner = 0
+
+    def info(path):
+        mode = original(path).st_mode if path == binary else 0o40755
+        return SimpleNamespace(st_uid=owner, st_mode=mode)
+
+    monkeypatch.setattr(Path, 'lstat', info)
+    assert proxy.trusted_handler()
+    owner = 1000
+    assert not proxy.trusted_handler()
+    owner = 0
+    binary.chmod(0o775)
+    assert not proxy.trusted_handler()
+    binary.chmod(0o755)
+    binary.write_bytes(b'changed')
+    assert not proxy.trusted_handler()
+    binary.unlink()
+    assert not proxy.trusted_handler()
+
+
+def test_host_preparation_lock(tmp_path, monkeypatch):
+    host = Mock(proxy=True, path=tmp_path)
+    prepare = Mock()
+    monkeypatch.setattr(provision, '_prepare', prepare)
+    lock = provision.os.open(str(tmp_path), provision.os.O_DIRECTORY)
+    try:
+        provision.fcntl.flock(lock, provision.fcntl.LOCK_EX)
+        with pytest.raises(BlockingIOError):
+            provision.provision(host)
+        prepare.assert_not_called()
+    finally:
+        provision.os.close(lock)
+    provision.provision(host)
+    prepare.assert_called_once_with(host)
