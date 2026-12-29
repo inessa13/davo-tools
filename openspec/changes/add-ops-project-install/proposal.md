@@ -13,7 +13,7 @@ Use a server-side, pinned master snapshot. Verify an existing installation witho
 
 ### New Capabilities
 
--  covers first installation and verification of a prepared project.
+- `project-installation` covers first installation and verification of a prepared project.
 
 ### Modified Capabilities
 
