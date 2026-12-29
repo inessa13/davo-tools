@@ -5,7 +5,6 @@ import os
 import pprint
 import time
 
-import reprint
 import yaml
 
 import davo.utils
@@ -484,7 +483,8 @@ def on_update(namespace):
 
 
 def _update(bucket, files, namespace):
-    pool = workers.ThreadPool(conf.get("THREAD_MAX_COUNT"))
+    threads = conf.get("THREAD_MAX_COUNT")
+    pool = workers.ThreadPool(threads)
     scheduled = 0
 
     for name, data in files.items():
@@ -581,7 +581,7 @@ def _update(bucket, files, namespace):
             logger.info("list limit reached!")
             break
 
-    with reprint.output(initial_len=conf.get("THREAD_MAX_COUNT")) as output:
+    with davo.utils.prnt.progress_output(initial_len=threads) as output:
         pool.start(output)
         pool.join()
 

@@ -9,6 +9,13 @@ def spinner(index=0, pattern="|/-\\"):
     return pattern[index % len(pattern)]
 
 
+def progress_output(initial_len):
+    # Importing reprint registers an ANSI reset at exit, even for NO_COLOR.
+    import reprint  # pylint: disable=import-outside-toplevel
+
+    return reprint.output(initial_len=initial_len)
+
+
 def progress_bar(
     ready,
     total,

@@ -8,7 +8,6 @@ import time
 
 import exif
 import pymediainfo
-import reprint
 from PIL import Image, ImageFile
 
 import davo.utils
@@ -316,7 +315,7 @@ def each_file(elt=False, cycled=10):
             size = len(it)
             _t = time.time()
             use_elt = elt
-            with reprint.output(initial_len=1) as output:
+            with davo.utils.prnt.progress_output(initial_len=1) as output:
                 if silent:
                     output = None
                     use_elt = False

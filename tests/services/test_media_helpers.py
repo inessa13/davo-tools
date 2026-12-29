@@ -155,7 +155,7 @@ class ReprintMock:
 @pytest.fixture()
 def mock_reprint(mocker):
     instance = ReprintMock()
-    mocker.patch("davo.services.photo.utils.reprint", instance)
+    mocker.patch("davo.utils.prnt.progress_output", instance.output)
     mocker.patch("davo.utils.prnt.rp_plain", instance.append)
     return instance
 
