@@ -9,65 +9,26 @@ import re
 import shlex
 import shutil
 import stat
-import subprocess
 import sys
 from pathlib import Path
 
-USER = 'deployer'
-HOME = Path('/home/deployer')
-KEYS = HOME / '.ssh/authorized_keys'
-SYSTEM_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+from .proxy import ci_account, system_engine
+from .runtime import (
+    CI_HOME,
+    CI_KEYS,
+    CI_OPTIONS,
+    GIT_KEY,
+    HOME,
+    KEYS,
+    PROFILE,
+    USER,
+    run,
+    sudo_denied,
+)
+
 ADMIN = 'Connect as root or an administrator with passwordless sudo.'
 REPAIR = 'Review the host and run prepare with --force if safe.'
 DOCKER = 'Check the rootless Docker user service and its journal.'
-
-
-def run(*command, account=None, stdin='', timeout=30, required=False):
-    """Run user tools with a clean environment and dropped privileges."""
-    env = {
-        'PATH': SYSTEM_PATH, 'LC_ALL': 'C',
-        'DEBIAN_FRONTEND': 'noninteractive',
-    }
-    credentials = {}
-    cwd = '/'
-    if account:
-        uid = account.pw_uid
-        runtime = f'/run/user/{uid}'
-        cwd = account.pw_dir
-        env.update(
-            HOME=cwd, USER=USER, LOGNAME=USER, SHELL='/bin/bash',
-            XDG_RUNTIME_DIR=runtime,
-            DBUS_SESSION_BUS_ADDRESS=f'unix:path={runtime}/bus',
-        )
-        if os.geteuid() == 0:
-            gid = account.pw_gid
-            groups = os.getgrouplist(USER, gid)
-            if sys.version_info >= (3, 9):
-                credentials = {
-                    'user': uid, 'group': gid, 'extra_groups': groups,
-                }
-            else:
-                command = (
-                    '/usr/bin/setpriv', f'--reuid={uid}', f'--regid={gid}',
-                    '--groups=' + ','.join(map(str, groups)), '--', *command,
-                )
-    try:
-        result = subprocess.run(
-            command, input=stdin, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, encoding='utf-8',
-            check=False, env=env, cwd=cwd, timeout=timeout, errors='replace',
-            **credentials,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        result = subprocess.CompletedProcess(command, 127, '', str(exc))
-    if required and result.returncode:
-        detail = '\n'.join(
-            text.strip() for text in (result.stderr, result.stdout) if text
-        )
-        raise RuntimeError(
-            f'{command[0]} exited {result.returncode}: {detail[-800:]}',
-        )
-    return result
 
 
 def os_release():
@@ -167,14 +128,6 @@ def ranges(kind, uid):
     return rows
 
 
-def sudo_denied(result):
-    # Ubuntu sudo can exit 0 even when listing an empty policy as root.
-    output = (result.stdout + result.stderr).strip()
-    return result.returncode in (0, 1) and bool(re.fullmatch(
-        r'User deployer is not allowed to run sudo on [^\s]+', output,
-    ))
-
-
 def system_docker_inactive():
     for unit in ('docker.service', 'docker.socket', 'snap.docker.dockerd'):
         result = run('systemctl', 'is-active', unit)
@@ -195,7 +148,12 @@ def system_docker_inactive():
 
 
 class Host:  # pylint: disable=too-many-instance-attributes
-    def __init__(self, path, key):
+    def __init__(self, path, key, profile='deployer'):
+        self.profile = profile
+        self.proxy = profile == 'proxy'
+        self.ci_keys = []
+        self.git_key = None
+        self.git_fingerprint = None
         self.path = Path(path)
         self.key = key
         self.admin = os.geteuid() == 0
@@ -208,6 +166,10 @@ class Host:  # pylint: disable=too-many-instance-attributes
         self.stage = 'preflight'
         self.installed = False
         self.has_uv = False
+        self.running = False
+        self.allow_transfer = False
+        self.transfer_uid = None
+        self.caddy_sources = []
 
     def progress(self, stage):
         self.stage = stage
@@ -328,24 +290,35 @@ class Host:  # pylint: disable=too-many-instance-attributes
             safe_home(self.uid)
         self.check(HOME.is_dir(), 'Home directory')
         if self.admin or self.uid == os.geteuid():
-            self.keys()
+            if self.proxy:
+                self.check(
+                    not KEYS.exists() or not KEYS.read_text().strip(),
+                    'No CI login as proxy checkout owner', guard=True,
+                )
+            else:
+                self.keys()
         else:
             self.skip('SSH authorized_keys and restrictions')
 
     def keys(self):
-        text = KEYS.read_text(encoding='utf-8') if KEYS.exists() else ''
+        path = CI_KEYS if self.proxy else KEYS
+        text = path.read_text(encoding='utf-8') if path.exists() else ''
         keys = {}
         for line in text.splitlines():
             if not line.strip() or line.lstrip().startswith('#'):
                 continue
             digest = fingerprint(line)
             if digest:
-                keys[digest] = keys.get(digest, True) and restricted(line)
+                safe = restricted(line)
+                if self.proxy:
+                    safe = line.startswith(CI_OPTIONS + ' ')
+                keys[digest] = keys.get(digest, True) and safe
             else:
                 self.check(
                     False, 'Invalid authorized_keys entry',
                     'Review malformed public keys.', guard=True,
                 )
+        self.ci_keys = sorted(keys)
         count = len(keys)
         noun = 'key' if count == 1 else 'keys'
         self.check(bool(keys), f'SSH authorized_keys ({count} {noun})')
@@ -354,8 +327,79 @@ class Host:  # pylint: disable=too-many-instance-attributes
             self.check(self.installed, 'Deployment key installed')
         self.check(
             bool(keys) and all(keys.values()), 'SSH key restrictions',
-            'Require restrict on deployer keys without forwarding or PTY.',
+            'Require restricted CI keys without forwarding or PTY.',
             guard=bool(keys),
+        )
+
+    def identity(self):
+        self.group = 'Repository access'
+        if not self.can_probe():
+            self.skip('Outgoing Git key', 'Inspect as root or deployer.')
+            return
+        safe_home(self.uid)
+        public = GIT_KEY.with_suffix('.pub')
+        if not any(p.exists() or p.is_symlink() for p in (GIT_KEY, public)):
+            self.check(False, 'Missing outgoing Git key',
+                       'Run host prepare to create the server Git key.')
+            return
+        for path in (GIT_KEY, public):
+            info = path.lstat()
+            forbidden = 0o077 if path == GIT_KEY else 0o022
+            if (
+                not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or info.st_uid != self.uid or info.st_mode & forbidden
+            ):
+                raise ValueError('Unsafe Git key ownership or permissions')
+        result = self.user('ssh-keygen', '-y', '-P', '', '-f', str(GIT_KEY))
+        key = ' '.join(public.read_text().split()[:2])
+        digest = fingerprint(key)
+        if digest and (digest in self.ci_keys or (
+            self.key and digest == fingerprint(self.key)
+        )):
+            raise ValueError('CI and Git must use separate SSH identities')
+        if self.check(
+            result.returncode == 0 and digest
+            and key.startswith('ssh-ed25519 ')
+            and result.stdout.split()[:2] == key.split(),
+            'Matching server Ed25519 pair', 'Review the Git key pair.',
+            guard=True,
+        ):
+            self.git_key = key
+            self.git_fingerprint = digest
+
+    def profile_check(self):
+        self.group = 'Host profile'
+        if PROFILE.is_symlink():
+            raise ValueError('Unsafe host profile marker')
+        recorded = None
+        if PROFILE.exists():
+            info = PROFILE.stat()
+            if info.st_uid or info.st_mode & 0o022 or not PROFILE.is_file():
+                raise ValueError('Untrusted host profile marker')
+            record = PROFILE.read_text('ascii').strip()
+            recorded, _, path = record.partition('\n')
+            if path and path != str(self.path):
+                raise ValueError('Service path conflicts with host profile')
+        compatible = recorded is None or recorded == self.profile
+        if self.proxy:
+            legacy = (
+                HOME / '.config/systemd/user/docker.service',
+                HOME / '.local/share/docker',
+                HOME / '.local/bin/uv', Path('/opt/www'),
+            )
+            compatible &= not any(p.exists() or p.is_symlink() for p in legacy)
+            compatible &= bool(recorded or not self.account)
+            if self.account:
+                compatible &= not Path(
+                    f'/run/user/{self.uid}/docker.sock',
+                ).exists()
+        else:
+            compatible &= not (CI_HOME.exists() or CI_HOME.is_symlink()
+                               or Path('/opt/reverse-proxy').exists())
+        self.check(
+            compatible, f'Compatible {self.profile} profile',
+            'Resolve conflicting or ambiguous deployment state manually.',
+            guard=True,
         )
 
     def docker(self):
@@ -449,10 +493,21 @@ class Host:  # pylint: disable=too-many-instance-attributes
         self.existing.append(str(self.path))
         info = self.path.stat()
         if info.st_uid != self.uid and any(self.path.iterdir()):
-            self.check(
-                False, f'Foreign directory {self.path} is not empty',
-                'Choose a new empty directory.', guard=True,
-            )
+            if self.proxy and self.allow_transfer:
+                self.transfer_uid = info.st_uid
+                self.checks.append((
+                    self.group, 'WARN', 'Existing proxy requires verification',
+                    'Check the transfer result before deploying.',
+                ))
+            else:
+                remedy = 'Choose a new empty directory.'
+                if self.proxy:
+                    remedy = ('Review the running reverse-proxy checkout. '
+                              'Only host prepare --force can transfer it.')
+                self.check(
+                    False, f'Foreign directory {self.path} is not empty',
+                    remedy, guard=True,
+                )
         self.check(
             info.st_uid == self.uid and info.st_gid == self.account.pw_gid,
             f'Owner: deployer:deployer (UID {info.st_uid}, GID {info.st_gid})',
@@ -467,11 +522,20 @@ class Host:  # pylint: disable=too-many-instance-attributes
         else:
             self.skip('Writable by deployer', 'Run as deployer or root.')
 
+    def ci_account(self):
+        ci_account(self)
+
+    def system_engine(self):
+        system_engine(self)
+
     def inspect(self, phase):
-        for probe in (
-            self.system, self.account_checks, self.docker, self.tools,
-            self.directory,
-        ):
+        probes = [self.system, self.account_checks, self.profile_check]
+        if self.proxy:
+            probes.extend([self.ci_account, self.system_engine])
+        else:
+            probes.extend([self.docker, self.tools])
+        probes.extend([self.identity, self.directory])
+        for probe in probes:
             try:
                 probe()
             except PermissionError:
@@ -485,22 +549,26 @@ class Host:  # pylint: disable=too-many-instance-attributes
         if self.blockers:
             reason = ', '.join(self.blockers)
             raise RuntimeError(f'Failed safety checks: {reason}')
-        if self.existing and not force:
+        if self.existing and not force and not self.proxy:
             found = ', '.join(self.existing)
             raise RuntimeError(f'Existing {found}. Review before --force')
 
 
-def main(path, key, force, apply):
-    host = Host(path, key)
+def main(path, key, force, apply, profile='deployer', *, creds=False):
+    host = Host(path, key, profile)
+    if creds:
+        credentials(host)
+        return
+    host.allow_transfer = bool(apply and force and host.proxy)
     reports = [host.inspect('Preflight' if apply else '')]
-    data = {'login': sys.argv[1], 'reports': reports}
+    data = {'login': sys.argv[1], 'reports': reports, 'profile': profile}
     if len(sys.argv) > 2 and sys.argv[2].isdigit():
         data['port'] = int(sys.argv[2])
     if apply:
         try:
             host.guard(force)
             apply(host)
-            host = Host(path, key)
+            host = Host(path, key, profile)
             host.progress('final diagnostics')
             reports.append(host.inspect('Final diagnostics'))
         except (OSError, ValueError, RuntimeError, KeyError) as exc:
@@ -509,18 +577,31 @@ def main(path, key, force, apply):
                 hint = ' Fix and resume with --force.'
             data['error'] = f'{host.stage}: {exc}.{hint}'
     data['uid'] = host.uid
+    print(json.dumps(data))
+
+
+def credentials(host):
+    data = {'login': sys.argv[1], 'profile': host.profile}
+    if len(sys.argv) > 2 and sys.argv[2].isdigit():
+        data['port'] = int(sys.argv[2])
+    probes = [host.account_checks, host.identity]
+    if host.proxy:
+        probes.append(host.ci_account)
+    for probe in probes:
+        try:
+            probe()
+        except (OSError, ValueError, KeyError):
+            data['error'] = 'Review SSH account and key permissions.'
+    data.update(uid=host.uid, git_key=host.git_key, ci_keys=host.ci_keys,
+                git_fingerprint=host.git_fingerprint)
     for kind in ('ed25519', 'ecdsa', 'rsa'):
         pub = Path(f'/etc/ssh/ssh_host_{kind}_key.pub')
         try:
             line = pub.read_text(encoding='utf-8').strip()
         except (OSError, UnicodeError):
             continue
-        if fingerprint(line):
-            data['host_key'] = ' '.join(line.split()[:2])
+        key = ' '.join(line.split()[:2])
+        if key.startswith(('ssh-', 'ecdsa-')) and fingerprint(key):
+            data['host_key'] = key
             break
-    if 'host_key' not in data:
-        reports[-1]['checks'].append((
-            'CI', 'WARN', 'Host public key unavailable',
-            'Verify SSH host keys with the administrator.',
-        ))
     print(json.dumps(data))

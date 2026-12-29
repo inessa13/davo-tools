@@ -15,7 +15,7 @@ from davo.utils import conf
 
 
 @dataclass(frozen=True)
-class Server:
+class Server:  # pylint: disable=too-many-instance-attributes
     name: str
     address: str
     aliases: tuple[str, ...] = ()
@@ -23,6 +23,7 @@ class Server:
     user: str | None = None
     port: int | None = None
     key: str | None = None
+    profile: str | None = None
 
 
 @dataclass
@@ -139,9 +140,12 @@ def _parse_server(name, fields):
     for field in ('user', 'key'):
         if field in fields and not _valid_text(fields[field]):
             raise errors.UserError(f'{label}.{field}: expected a string')
+    if 'profile' in fields and fields['profile'] not in ('deployer', 'proxy'):
+        raise errors.UserError(f'{label}.profile: expected deployer or proxy')
     key = fields.get('key')
     return Server(
         name=name,
+        profile=fields.get('profile'),
         address=address,
         aliases=tuple(aliases),
         active=fields.get('active', True),
@@ -254,7 +258,7 @@ def command_map_init():
 def command_map_list(show_all=False):
     server_map = load_server_map()
     print(f'Config: {_display_path(server_map.path)}\n')
-    header = ['Name', 'Aliases', 'Address', 'User', 'Port', 'Key']
+    header = ['Name', 'Aliases', 'Address', 'User', 'Port', 'Key', 'Profile']
     if show_all:
         header.insert(2, 'Active')
     rows = [header]
@@ -268,6 +272,7 @@ def command_map_list(show_all=False):
             server.user or '-',
             str(server.port or '-'),
             _display_path(server.key) if server.key else '-',
+            server.profile or '-',
         ]
         if show_all:
             row.insert(2, 'yes' if server.active else 'no')
@@ -299,3 +304,51 @@ def command_ssh(alias):
         os.execvp('ssh', args)
     except OSError as exc:
         raise errors.UserError(f'Could not start ssh: {exc}') from exc
+
+
+def _profile_text(text, name, profile):
+    root = yaml.compose(text, Loader=yaml.SafeLoader)
+    record = _child(_child(_child(root, 'ops'), 'map'), name)
+    if not isinstance(record, yaml.MappingNode) or _child(record, 'profile'):
+        raise errors.UserError('Server record changed during preparation')
+    if record.flow_style:
+        index = text.index('{', record.start_mark.index) + 1
+        addition = f'profile: {profile}' + (', ' if record.value else '')
+    else:
+        mark = record.value[0][0].start_mark
+        index = mark.index
+        newline = '\r\n' if '\r\n' in text else '\n'
+        addition = f'profile: {profile}{newline}' + ' ' * mark.column
+    updated = text[:index] + addition + text[index:]
+    expected = conf.deep_merge(
+        _parse_yaml(text), {'ops': {'map': {name: {'profile': profile}}}},
+    )
+    if _parse_yaml(updated) != expected:
+        raise errors.UserError('Could not safely insert the server profile')
+    return updated
+
+
+def remember_profile(server, profile):
+    if server.profile:
+        return
+
+    def defines_server(layer):
+        entries = layer.get('ops', {}).get('map')
+        return isinstance(entries, dict) and server.name in entries
+
+    _, shared, project = conf.load_davo_config(project_filter=defines_server)
+    path = (project or shared).resolve(strict=True)
+    try:
+        original = path.read_bytes()
+        if load_server_map().resolve(server.name) != server:
+            raise errors.UserError('Server changed during preparation')
+        updated = _profile_text(original.decode(), server.name, profile)
+        with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+            temporary = Path(directory) / path.name
+            temporary.write_bytes(updated.encode())
+            temporary.chmod(path.stat().st_mode)
+            if path.read_bytes() != original:
+                raise errors.UserError('Configuration changed during update')
+            temporary.replace(path)
+    except (OSError, UnicodeError, yaml.YAMLError) as exc:
+        raise errors.UserError(f'Could not save profile in {path}') from exc

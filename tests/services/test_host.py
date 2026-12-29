@@ -36,10 +36,11 @@ def _server(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, 'CONFIG_PATH_DAVO_TOOLS', str(config))
     config.write_text(
         'ops:\n  map:\n'
-        '    app: {address: example.org, user: ubuntu, aliases: [web], '
+        '    app: {address: example.org, profile: deployer, '
+        'user: ubuntu, aliases: [web], '
         'port: 2222, key: ./admin}\n'
         '    old: {address: old.org, active: false}\n'
-        '    local: {address: 2001:db8::1}\n',
+        '    local: {address: 2001:db8::1, profile: deployer}\n',
         encoding='utf-8',
     )
     (tmp_path / 'ci.pub').write_text(KEY + ' private-comment\n', 'utf-8')
@@ -52,7 +53,7 @@ def _ssh(monkeypatch, statuses, code=0):
     checks = [['Tools', s, 'probe', 'fix tool'] for s in statuses]
     payload = {
         'reports': [{'phase': '', 'checks': checks}],
-        'login': 'ubuntu', 'host_key': KEY, 'uid': 1001,
+        'login': 'ubuntu', 'host_key': KEY, 'uid': 1001, 'ci_keys': [],
     }
 
     def capture(command, **kwargs):
@@ -88,13 +89,17 @@ def test_host_cli(server, monkeypatch, capsys, alias, address):
     else:
         assert command[-2] == address
         assert not {'-i', '-l', '-p'}.intersection(command)
-    assert "main('/opt/www', None, False, None)" in program
+    expected = "main('/opt/www', None, False, None, 'deployer', creds=False)"
+    assert expected in program
     assert 'useradd' not in program
     compile(program, 'check', 'exec')
     out = capsys.readouterr().out
+    assert 'Deployment settings' not in out and 'known_hosts' not in out
+    _run('creds', alias)
+    creds = capsys.readouterr().out
     line = f'{address} {KEY}\n'
-    assert line in out
-    assert base64.b64encode(line.encode()).decode() in out
+    assert line in creds
+    assert base64.b64encode(line.encode()).decode() in creds
     assert '/run/user/1001/docker.sock' in out
     assert '[WARN]' in out and 'Server is ready' in out
 
@@ -136,8 +141,8 @@ def test_host_report_styles(monkeypatch, capsys, action):
         '\033[91mServer is not ready.\033[0m\n\n'
         '\033[1mRecommendations\033[0m\n  - Install Docker\n'
     ) in styled
-    assert '\nDEPLOY_HOST=example.org\n' in styled
-    assert f'\nexample.org {KEY}\n' in styled
+    assert 'DEPLOY_HOST' not in styled
+    assert KEY not in styled
     if prepare:
         assert '\033[1mPreflight\033[0m\n' in styled
         assert '\033[1mFinal diagnostics\033[0m\n' in styled
@@ -182,9 +187,99 @@ def test_prepare_payload(monkeypatch):
     assert len(calls) == 1
     command, program = calls[0]
     compile(program, 'prepare', 'exec')
-    assert f"main('/opt/harn/harn', '{KEY}', True, provision)" in program
+    assert (
+        f"main('/opt/harn/harn', '{KEY}', True, provision, "
+        "'deployer', creds=False)"
+    ) in program
     assert 'private-comment' not in program
     assert KEY not in ' '.join(command)
+
+
+def test_generate_ci_key_and_retry(server, monkeypatch, capsys):
+    monkeypatch.setenv('HOME', str(server))
+    private = server / '.ssh' / 'deploy v1.key'
+    public = private.with_name('deploy v1.key.pub')
+    calls = _ssh(monkeypatch, [], code=255)
+    with pytest.raises(SystemExit) as exc:
+        _run('prepare', 'app', '-p', 'proxy', '--force',
+             '--generate-key', '~/.ssh/deploy v1.key')
+    assert exc.value.code == 2
+    output = capsys.readouterr()
+    assert f'--public-key {shlex.quote(str(public))}' in output.err
+    assert private.stat().st_mode & 0o777 == 0o600
+    key = transport.public_key(public)
+    assert key.startswith('ssh-ed25519 ')
+    derived = subprocess.run(
+        ['ssh-keygen', '-y', '-P', '', '-f', str(private)],
+        text=True, capture_output=True, check=True,
+    )
+    assert derived.stdout.startswith(key)
+    command, source = calls[0]
+    assert f"'{key}', True, provision, 'proxy'" in source
+    assert key not in ' '.join(command)
+    secret = private.read_text(encoding='utf-8')
+    assert secret.splitlines()[1] not in str(calls) + output.out + output.err
+    assert str(private) not in str(calls)
+    assert 'davo-ci' not in source
+
+    retry = _ssh(monkeypatch, ['OK'])
+    _run('prepare', 'app', '-p', 'proxy', '--force',
+         '--public-key', str(public))
+    assert retry == calls
+    assert private.read_text(encoding='utf-8') == secret
+
+
+@pytest.mark.parametrize('name', ['deploy', 'deploy.pub'])
+@pytest.mark.parametrize('symlink', [False, True])
+def test_no_overwrite_ci_key(server, monkeypatch, name, symlink):
+    calls = _ssh(monkeypatch, [])
+    path = server / name
+    if symlink:
+        path.symlink_to('missing')
+    else:
+        path.write_bytes(b'existing')
+    with pytest.raises(SystemExit) as exc:
+        _run('prepare', 'web', '--generate-key', 'deploy', '--force')
+    assert exc.value.code == 2
+    assert not calls
+    assert list(server.glob('deploy*')) == [path]
+    if symlink:
+        assert path.readlink() == Path('missing')
+    else:
+        assert path.read_bytes() == b'existing'
+
+
+def test_ci_key_concurrent_create(server, monkeypatch):
+    calls = _ssh(monkeypatch, [])
+    link = os.link
+
+    def race(src, dst):
+        if dst.name == 'deploy':
+            dst.write_bytes(b'other')
+        link(src, dst)
+
+    monkeypatch.setattr(os, 'link', race)
+    with pytest.raises(SystemExit) as exc:
+        _run('prepare', 'web', '--generate-key', 'deploy')
+    assert exc.value.code == 2
+    assert not calls
+    assert (server / 'deploy').read_bytes() == b'other'
+    assert not (server / 'deploy.pub').exists()
+
+
+def test_ci_key_generation_failure(server, monkeypatch, capsys):
+    run = Mock(return_value=subprocess.CompletedProcess(
+        [], 1, 'private stdout', 'private stderr',
+    ))
+    monkeypatch.setattr(subprocess, 'run', run)
+    with pytest.raises(SystemExit) as exc:
+        _run('prepare', 'app', '--generate-key', 'keys/ci')
+    assert exc.value.code == 2
+    assert run.call_count == 1
+    assert run.call_args.args[0][0] == 'ssh-keygen'
+    assert not list((server / 'keys').iterdir())
+    output = capsys.readouterr()
+    assert 'private' not in output.out + output.err
 
 
 @pytest.mark.usefixtures('server')
@@ -196,6 +291,13 @@ def test_prepare_payload(monkeypatch):
         ['check', 'app', '--path', '/opt/../etc'],
         ['check', 'app', '--path', '/opt/$(touch bad)'],
         ['check', 'app', '--public-key', 'missing'],
+        ['check', 'app', '--generate-key', 'new'],
+        ['creds', 'app', '--generate-key', 'new'],
+        ['prepare', 'app', '--public-key', 'ci.pub', '--generate-key', 'new'],
+        ['prepare', 'app', '--generate-key', 'new', '--path', 'bad'],
+        ['prepare', 'old', '--generate-key', 'new'],
+        ['prepare', 'app', '--generate-key', 'keys/'],
+        ['prepare', 'app', '--generate-key', '~davo-no-such-user/ci'],
     ],
 )
 def test_invalid_arguments_do_not_connect(monkeypatch, args):
@@ -204,6 +306,7 @@ def test_invalid_arguments_do_not_connect(monkeypatch, args):
         _run(*args)
     assert exc.value.code == 2
     assert not calls
+    assert not Path('new').exists()
 
 
 @pytest.mark.parametrize(
@@ -565,13 +668,14 @@ def test_repository_symlink_refused_before_install(tmp_path, monkeypatch):
 
 def test_new_and_repeated_key_install(tmp_path, monkeypatch):
     monkeypatch.setattr(provision, 'DOCKER_KEY', tmp_path / 'key')
+    monkeypatch.setattr(provision, 'PROFILE', tmp_path / 'profile')
     source = tmp_path / 'docker.sources'
     monkeypatch.setattr(provision, 'DOCKER_SOURCE', source)
     monkeypatch.setattr(provision, 'setup_rootless', Mock())
     monkeypatch.setattr(provision, 'ensure_subids', Mock())
     host = Mock(
         path=tmp_path / 'service', uid=os.getuid(), has_uv=True,
-        key=KEY, installed=False,
+        key=KEY, installed=False, profile='deployer', git_key=None,
     )
     host.account.pw_dir = str(tmp_path)
     host.account.pw_shell = '/bin/bash'
@@ -593,8 +697,13 @@ def test_new_and_repeated_key_install(tmp_path, monkeypatch):
 
     host.user.side_effect = user
     provision.provision(host)
+    private = directory / 'id_ed25519'
+    original = private.read_bytes()
+    assert private.stat().st_mode & 0o777 == 0o600
+    host.git_key = (directory / 'id_ed25519.pub').read_text()
     host.installed = True
     provision.provision(host)
+    assert private.read_bytes() == original
     assert data.exists()
     assert keys.read_text(encoding='utf-8') == (
         f'# keep this comment\nrestrict {KEY}\n'
@@ -606,3 +715,105 @@ def test_new_and_repeated_key_install(tmp_path, monkeypatch):
         i for i, args in enumerate(commands) if 'docker-ce' in args
     )
     assert provision.DOCKER_URL in source.read_text(encoding='ascii')
+
+
+@pytest.mark.parametrize('inline', [True, False])
+def test_remember_primary_profile(server, monkeypatch, capsys, inline):
+    config = server / 'servers.yaml'
+    entry = ('{address: edge, aliases: [alt]}' if inline else
+             '\r\n      address: edge\r\n      aliases: [alt]')
+    original = f'ops:\r\n  map:\r\n    edge: {entry} # keep\r\n'.encode()
+    config.write_bytes(original)
+    config.chmod(0o640)
+    other = server / settings.PROJECT_CONFIG_NAME
+    layer = 'ops: {map: {other: {address: ignored}}}'
+    other.write_text(layer, 'utf-8')
+    calls = _ssh(monkeypatch, ['OK'])
+    with pytest.raises(SystemExit) as error:
+        _run('check', 'alt')
+    assert error.value.code == 2 and not calls
+    assert '-p proxy' in capsys.readouterr().err
+    _run('prepare', 'alt', '-p', 'proxy', '--public-key', 'ci.pub')
+    assert "main('/opt/reverse-proxy'" in calls[0][1]
+    assert other.read_text('utf-8') == layer
+    saved = config.read_bytes()
+    inserted = b'profile: proxy' + (b', ' if inline else b'\r\n      ')
+    assert saved.replace(inserted, b'') == original
+    assert config.stat().st_mode & 0o777 == 0o640
+    _run('check', 'edge')
+    assert "main('/opt/reverse-proxy'" in calls[-1][1]
+    _run('prepare', 'alt', '-p', 'deployer', '--public-key', 'ci.pub')
+    assert "main('/opt/www'" in calls[-1][1]
+    assert saved == config.read_bytes()
+
+
+def test_failed_host_does_not_write(server, monkeypatch):
+    config = server / 'servers.yaml'
+    original = 'ops: {map: {edge: {address: edge}}}'
+    config.write_text(original, 'utf-8')
+    _ssh(monkeypatch, ['FAIL'])
+    with pytest.raises(SystemExit) as error:
+        _run('prepare', 'edge', '-p', 'proxy', '--public-key', 'ci.pub')
+    assert error.value.code == 1
+    assert config.read_text('utf-8') == original
+
+
+def test_credentials_without_prepare(server, monkeypatch, capsys):
+    del server
+    calls = _ssh(monkeypatch, ['OK'])
+    _run('creds', 'web')
+    out = capsys.readouterr().out
+    assert 'DEPLOY_PORT=2222' in out and 'host prepare' in out
+    assert 'GitHub' in out and 'Bitbucket' in out
+    assert 'useradd' not in calls[0][1]
+    namespace = {'__package__': None}
+    exec(calls[0][1].rsplit('\nmain(', 1)[0], namespace)  # pylint: disable=exec-used
+    assert namespace['Host'] and namespace['run']
+
+
+def test_profile_conflict(tmp_path, monkeypatch):
+    marker = tmp_path / 'marker'
+    monkeypatch.setattr(remote, 'PROFILE', marker)
+    for current, desired in [('proxy', 'deployer'), ('deployer', 'proxy')]:
+        marker.write_text(current, 'ascii')
+        host = remote.Host(PATH, KEY, desired)
+        with pytest.raises((ValueError, RuntimeError)):
+            host.profile_check()
+            host.guard(True)
+        assert marker.read_text('ascii') == current
+    marker.unlink()
+    host = remote.Host(PATH, KEY, 'proxy')
+    host.account = Mock()
+    host.profile_check()
+    with pytest.raises(RuntimeError):
+        host.guard(True)
+
+
+def test_git_pair_integrity(tmp_path, monkeypatch):
+    monkeypatch.setattr(remote, 'safe_home', lambda _: None)
+    key = tmp_path / '.ssh/id_ed25519'
+    monkeypatch.setattr(remote, 'GIT_KEY', key)
+    host = remote.Host(PATH, KEY)
+    host.account = SimpleNamespace(pw_uid=os.getuid())
+    monkeypatch.setattr(host, 'can_probe', lambda: True)
+
+    def user(*args, required=False):
+        return subprocess.run(
+            args, check=required, cwd=tmp_path, text=True, capture_output=True,
+        )
+
+    monkeypatch.setattr(host, 'user', user)
+    provision.ensure_identity(host)
+    host.identity()
+    digest = host.git_fingerprint
+    assert digest.startswith('SHA256:')
+    provision.ensure_identity(host)
+    assert key.with_suffix('.pub').read_text('ascii').startswith(host.git_key)
+    key.with_suffix('.pub').write_text(KEY, 'ascii')
+    with pytest.raises(ValueError, match='separate SSH'):
+        host.identity()
+    host.key = None
+    host.identity()
+    with pytest.raises(RuntimeError):
+        host.guard(True)
+    assert 'PRIVATE' not in str(host.checks)

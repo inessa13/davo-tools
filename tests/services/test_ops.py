@@ -207,17 +207,17 @@ def test_list_sorted_with_aliases_and_activity(user_config, capsys, flag):
     lines = capsys.readouterr().out.splitlines()
     assert lines[:2] == ['Config: ~/Dropbox/etc/davo-tools.yaml', '']
     assert [' '.join(line.split()) for line in lines[2:]] == [
-        'Name Aliases Address User Port Key',
-        'db - db.local deployer 2222 -',
-        'web www, site host - - ~/.ssh/id',
+        'Name Aliases Address User Port Key Profile',
+        'db - db.local deployer 2222 - -',
+        'web www, site host - - ~/.ssh/id -',
     ]
     _run('map', 'list', flag)
     lines = capsys.readouterr().out.splitlines()
     assert [' '.join(line.split()) for line in lines[2:]] == [
-        'Name Aliases Active Address User Port Key',
-        'db - yes db.local deployer 2222 -',
-        'old - no legacy - - -',
-        'web www, site yes host - - ~/.ssh/id',
+        'Name Aliases Active Address User Port Key Profile',
+        'db - yes db.local deployer 2222 - -',
+        'old - no legacy - - - -',
+        'web www, site yes host - - ~/.ssh/id -',
     ]
 
 
