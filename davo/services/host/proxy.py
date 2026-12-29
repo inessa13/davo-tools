@@ -20,34 +20,76 @@ PENDING = 'Proxy deployment unconfirmed. Await the reverse-proxy handler.'
 
 
 HANDLER = Path('/usr/local/libexec/reverse-proxy')
-HANDLER_SHA = (
+STATE = Path('/var/lib/reverse-proxy')
+REGISTRATION = STATE / 'installation.json'
+LEGACY_HANDLER_SHA = (
     '42970ba23845fc9e36e833964fcc66567bd0edc2d9f1ed514f65195f1811591a'
 )
 FORCED = f'restrict,command="{HANDLER} client"'
 PROXY_ROOT = Path('/opt/reverse-proxy')
 
 
-def trusted_handler():
-    if HANDLER.is_symlink() or not HANDLER.is_file():
-        return False
-    for path in (HANDLER, *HANDLER.parents):
-        info = path.lstat()
-        if info.st_uid or info.st_mode & 0o022 or path.is_symlink():
+def protected(path):
+    for part in (*reversed(path.parents), path):
+        info = part.lstat()
+        if info.st_uid or info.st_mode & 0o022 or part.is_symlink():
             return False
-    return (
-        stat.S_IMODE(HANDLER.stat().st_mode) == 0o755
-        and hashlib.sha256(HANDLER.read_bytes()).hexdigest() == HANDLER_SHA
+    return True
+
+
+def registered_digest():
+    if not protected(STATE) or stat.S_IMODE(STATE.stat().st_mode) != 0o700:
+        return None
+    info = REGISTRATION.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid
+            or stat.S_IMODE(info.st_mode) != 0o600):
+        return None
+    record = json.loads(REGISTRATION.read_text('ascii'),
+                        object_pairs_hook=_unique)
+    if not isinstance(record, dict):
+        return None
+    expected = {
+        'contract': 1, 'project': 'reverse-proxy', 'environment': 'staging',
+        'path': str(PROXY_ROOT), 'handler': str(HANDLER),
+    }
+    if (all(record.get(k) == v for k, v in expected.items())
+            and isinstance(record['contract'], int)
+            and not isinstance(record['contract'], bool)
+            and re.fullmatch('[0-9a-f]{40}', record['installer_revision'])):
+        return record['sha256']
+    return None
+
+
+def trusted_handler():
+    try:
+        if (not HANDLER.is_file() or not protected(HANDLER)
+                or stat.S_IMODE(HANDLER.stat().st_mode) != 0o755):
+            return False
+        # Only genuine absence permits the pre-contract fallback.
+        try:
+            REGISTRATION.lstat()
+        except FileNotFoundError:
+            expected = LEGACY_HANDLER_SHA
+        else:
+            expected = registered_digest()
+        return hashlib.sha256(HANDLER.read_bytes()).hexdigest() == expected
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
+def handler_revision(host):
+    if not host.handler or host.path != PROXY_ROOT:
+        return None
+    result = run(str(HANDLER), 'check', timeout=120)
+    match = re.fullmatch(
+        r'v1 /opt/reverse-proxy deployer davo/reverse-proxy:staging '
+        r'([a-f0-9]{40})', result.stdout.strip(),
     )
+    return match[1] if not result.returncode and match else None
 
 
 def handler_ready(host):
-    if not host.handler or host.path != PROXY_ROOT:
-        return False
-    result = run(str(HANDLER), 'check', timeout=90)
-    return not result.returncode and bool(re.fullmatch(
-        r'v1 /opt/reverse-proxy deployer davo/reverse-proxy:staging '
-        r'[a-f0-9]{40}', result.stdout.strip(),
-    ))
+    return bool(handler_revision(host))
 
 
 def ci_account(host):

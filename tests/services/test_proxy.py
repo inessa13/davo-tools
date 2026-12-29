@@ -235,7 +235,7 @@ def test_handler_binding_and_pending(monkeypatch):
     runner.assert_not_called()
     host.handler = True
     assert proxy.handler_ready(host)
-    runner.assert_called_once_with(str(proxy.HANDLER), 'check', timeout=90)
+    runner.assert_called_once_with(str(proxy.HANDLER), 'check', timeout=120)
     for change in ('v1', 'deployer', 'staging', '/opt/reverse-proxy'):
         with monkeypatch.context() as context:
             result = _result(runner.return_value.stdout.replace(change, 'bad'))
@@ -248,12 +248,14 @@ def test_handler_trust(tmp_path, monkeypatch):
     binary.write_bytes(b'trusted')
     binary.chmod(0o755)
     monkeypatch.setattr(proxy, 'HANDLER', binary)
-    monkeypatch.setattr(proxy, 'HANDLER_SHA',
+    monkeypatch.setattr(proxy, 'LEGACY_HANDLER_SHA',
                         proxy.hashlib.sha256(b'trusted').hexdigest())
     original = Path.lstat
     owner = 0
 
     def info(path):
+        if path == proxy.REGISTRATION:
+            raise FileNotFoundError
         mode = original(path).st_mode if path == binary else 0o40755
         return SimpleNamespace(st_uid=owner, st_mode=mode)
 
@@ -363,3 +365,43 @@ def test_credentials_report_command_only(
     assert ('CI command unconfirmed' in text) != detected
     assert 'davo ops project check proxy reverse-proxy' in text
     assert 'Await the handler' not in text
+
+
+def test_registration_is_authoritative(tmp_path, monkeypatch):
+    state = tmp_path / 'state'
+    state.mkdir(mode=0o700)
+    record = state / 'installation.json'
+    handler = tmp_path / 'handler'
+    handler.write_bytes(b'new')
+    handler.chmod(0o755)
+    monkeypatch.setattr(proxy, 'HANDLER', handler)
+    monkeypatch.setattr(proxy, 'STATE', state)
+    monkeypatch.setattr(proxy, 'REGISTRATION', record)
+    original = Path.lstat
+
+    def info(path):
+        result = original(path)
+        mode = result.st_mode if path in (state, handler, record) else 0o40755
+        return SimpleNamespace(st_uid=0, st_mode=mode, st_nlink=1)
+
+    monkeypatch.setattr(Path, 'lstat', info)
+    digest = proxy.hashlib.sha256(b'new').hexdigest()
+    entry = {
+        'contract': 1, 'project': 'reverse-proxy', 'environment': 'staging',
+        'path': '/opt/reverse-proxy', 'handler': str(handler),
+        'installer_revision': 'b' * 40, 'sha256': digest,
+    }
+    assert not proxy.trusted_handler()
+    record.write_text(json.dumps(entry), 'ascii')
+    record.chmod(0o600)
+    assert proxy.trusted_handler()
+    monkeypatch.setattr(proxy, 'LEGACY_HANDLER_SHA', digest)
+    record.chmod(0o644)
+    assert not proxy.trusted_handler()
+    record.chmod(0o600)
+    for key in entry:
+        record.write_text(json.dumps(dict(entry, **{key: 'bad'})), 'ascii')
+        assert not proxy.trusted_handler()
+    record.unlink()
+    record.symlink_to(handler)
+    assert not proxy.trusted_handler()

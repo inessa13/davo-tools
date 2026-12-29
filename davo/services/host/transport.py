@@ -12,6 +12,8 @@ from pathlib import Path
 
 from davo import errors
 
+from .repositories import HOST_KEYS
+
 # Older Python cannot parse the payload. Use -ESs and exclude the current
 # directory here because isolated mode (-I) itself requires Python 3.4.
 _BOOTSTRAP = """
@@ -126,6 +128,13 @@ def _program(args, key):
     if args.project:
         worker = _payload(['repositories', 'caddy', 'applications',
                            'checkout'])
+        if getattr(args, 'install', False):
+            pin = HOST_KEYS['ssh.bitbucket.org']
+            return (
+                _payload(modules + ['project', 'installer'])
+                + f'\ninstall_main({args.target!r}, {args.dry_run!r}, '
+                f'{worker!r}, {pin!r})\n'
+            )
         return (
             _payload(modules + ['project'])
             + f'\nproject_main({args.target!r}, {args.prepare!r},'
@@ -154,6 +163,9 @@ def execute(server, args):
         'ssh', '-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
         '-o', 'ClearAllForwardings=yes', '-o', 'ConnectTimeout=15',
     ]
+    if getattr(args, 'install', False):
+        command.extend(['-o', 'ServerAliveInterval=30',
+                        '-o', 'ServerAliveCountMax=4'])
     if server.key:
         command.extend(['-o', 'IdentitiesOnly=yes'])
     for flag, value in (
@@ -167,6 +179,25 @@ def execute(server, args):
     result = subprocess.run(
         command, text=True, input=source, stdout=subprocess.PIPE, check=False,
     )
+    marker = 'INSTALL_STARTED\n'
+    if getattr(args, 'install', False) and result.stdout.startswith(marker):
+        try:
+            data = json.loads(result.stdout[len(marker):])
+            if not result.returncode and isinstance(data, dict) and data.get(
+                'reports',
+            ):
+                return data
+        except ValueError:
+            pass
+        return {
+            'login': server.user or 'administrator',
+            'installation': args.target,
+            'reports': [{'phase': '', 'checks': [(
+                'Installation', 'FAIL', 'Installation outcome unknown.',
+                'SSH interrupted. Inspect status and run project check '
+                'before retrying.',
+            )]}],
+        }
     if result.returncode:
         raise errors.UserError(
             f'SSH or remote interpreter failed (exit {result.returncode})',

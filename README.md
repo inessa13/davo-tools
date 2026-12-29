@@ -294,6 +294,18 @@ and reports remaining application inputs separately. It never deploys.
 See [the operator guide](docs/context/ops.md#project-preparation) for
 project requirements and exit codes.
 
+### Install a prepared proxy
+
+Register the server key in Bitbucket and verify preparation first. An
+explicit install authorizes root execution of the current reviewed master
+on the server. See [installation and recovery](docs/context/ops.md#project-installation).
+
+```bash
+davo ops project prepare proxy reverse-proxy
+davo ops project install proxy reverse-proxy
+davo ops project check proxy reverse-proxy
+```
+
 ## S3 and Unicode filenames
 
 S3 synchronization uses Unicode NFC as the canonical form for object keys and

@@ -63,6 +63,7 @@ def add_commands(commands):
     actions = group.add_subparsers(required=True)
     for action, description in (
         ('check', 'inspect checkout and application without writes'),
+        ('install', 'install a prepared project from trusted master'),
         ('prepare', 'verify Git host keys and prepare without deploying'),
     ):
         parser = actions.add_parser(
@@ -79,8 +80,14 @@ def add_commands(commands):
         parser.set_defaults(
             func=_run, prepare=action == 'prepare', force=False,
             public_key=None, creds=False, path=None,
+            install=action == 'install', dry_run=False,
         )
         _target(parser)
+        if action == 'install':
+            parser.add_argument(
+                '--dry-run', action='store_true',
+                help='verify prerequisites and resolve master without writes',
+            )
         parser.add_argument('project', choices=selection.TARGETS)
         parser.add_argument('--environment', help='select an active target')
 
@@ -98,6 +105,8 @@ def _run(args):
             args.target = selection.select(
                 args.project, args.environment, args.profile,
             )
+            if args.install:
+                selection.authorize_install(args.target)
             args.path = args.target['path']
         if args.path is None:
             args.path = PATHS[args.profile]

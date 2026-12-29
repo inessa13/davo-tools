@@ -4,7 +4,7 @@ import json
 import sys
 from pathlib import Path
 
-from .proxy import ENGINE, PENDING, handler_ready
+from .proxy import ENGINE, PENDING, handler_ready, handler_revision
 from .remote import Host
 from .runtime import PROFILE, run
 
@@ -33,7 +33,7 @@ def _volumes(host, names):
     return valid
 
 
-def project_main(target, prepare, worker):
+def project_report(target, prepare, worker):
     checks = []
     data = {'login': sys.argv[1], 'project': True,
             'reports': [{'phase': target['environment'], 'checks': checks}]}
@@ -56,7 +56,7 @@ def project_main(target, prepare, worker):
             raise ValueError('Prepare the host first')
         if prepare and any(c[1] in ('FAIL', 'SKIP') for c in checks):
             raise ValueError('Host prerequisites incomplete')
-        if host.proxy:
+        if host.proxy and not target.get('install_probe'):
             target['caddy_sources'] = host.caddy_sources
             target['verified_handler'] = handler_ready(host)
         target['base'] = str(base)
@@ -68,7 +68,7 @@ def project_main(target, prepare, worker):
             raise ValueError('Cannot inspect checkout as deployer')
         report = json.loads(result.stdout)
         checks.extend(report['checks'])
-        if host.proxy:
+        if host.proxy and not target.get('install_probe'):
             host.group = 'Application'
             if report['volumes']:
                 host.check(_volumes(host, report['volumes']), 'Caddy volumes',
@@ -79,8 +79,10 @@ def project_main(target, prepare, worker):
             ready = (
                 target['verified_handler']
                 and all(c[1] not in ('FAIL', 'SKIP') for c in checks)
-                and handler_ready(host)
+                and handler_revision(host)
             )
+            if ready:
+                data['revision'] = ready
             checks.append(('Application', 'OK' if ready else 'FAIL',
                            'Verified reverse-proxy v1' if ready else PENDING,
                            '' if ready else PENDING))
@@ -88,4 +90,8 @@ def project_main(target, prepare, worker):
         checks.append(('Preparation', 'FAIL', 'Host or checkout unavailable',
                        'Review host profile, service path and owner access.'))
         checks.append(('Application', 'SKIP', 'Requires safe host access', ''))
-    print(json.dumps(data))
+    return data
+
+
+def project_main(target, prepare, worker):
+    print(json.dumps(project_report(target, prepare, worker)))

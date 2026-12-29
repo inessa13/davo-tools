@@ -58,3 +58,19 @@ def select(project, environment, profile):
         'name': project, 'environment': environment, 'profile': profile,
         'repository': repository, 'path': active[environment],
     }
+
+
+# Configuration selects a registered target. Only code grants root execution.
+INSTALLERS = {
+    'reverse-proxy': ('proxy', 'staging', '/opt/reverse-proxy',
+                      ('bitbucket.org', 'davo/reverse-proxy')),
+}
+
+
+def authorize_install(target):
+    identity = repository_identity(target['repository'])
+    if INSTALLERS.get(target['name']) != (
+        target['profile'], target['environment'], target['path'], identity,
+    ):
+        raise ValueError('Unsupported project installation target')
+    target['repository'] = f'git@ssh.bitbucket.org:{identity[1]}.git'

@@ -2,6 +2,17 @@
 
 import re
 
+# Reviewed against https://bitbucket.org/site/ssh and GitHub's published
+# SSH fingerprints. Rotation requires a reviewed update, never a scan.
+HOST_KEYS = {
+    'ssh.bitbucket.org': (
+        'AAAAC3NzaC1lZDI1NTE5AAAAIIazEu89wgQZ4bqs3d63QSMzYVa0MuJ2e2gKTKqu+UUO'
+    ),
+    'github.com': (
+        'AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl'
+    ),
+}
+
 BITBUCKET_PREFIX = (
     r'(?:git@(?:ssh\.)?bitbucket\.org:|ssh://git@(?:ssh\.)?bitbucket\.org/'
     r'|https://bitbucket\.org/)'
