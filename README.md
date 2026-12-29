@@ -238,6 +238,25 @@ port and identity file. Omit them to use normal SSH settings, including
 `~/.ssh/config`, the SSH agent and password prompts. The session inherits
 the terminal and preserves host verification and the SSH exit status.
 
+### Check and prepare a deployment host
+
+Use an active alias and verify the server fingerprint independently before
+adding it to your SSH known_hosts. Host commands require a trusted host key,
+noninteractive SSH authentication and Python 3 on the target.
+
+```bash
+davo ops host check ws-public
+davo ops host prepare ws-public --public-key ~/.ssh/ws-public-deploy.pub
+davo ops host check ws-public --public-key ~/.ssh/ws-public-deploy.pub
+```
+
+The default service path is `/opt/www`. Both commands accept `--path PATH`.
+Preparation requires root or passwordless sudo on Ubuntu LTS with systemd.
+It installs a restricted deployer key, rootless Docker, Compose, Buildx and
+uv. Review existing state before resuming with `prepare --force`.
+See [host preparation and CI migration](docs/context/ops.md#deployment-hosts)
+for safety checks, exit codes, networking and project-specific steps.
+
 ## S3 and Unicode filenames
 
 S3 synchronization uses Unicode NFC as the canonical form for object keys and
