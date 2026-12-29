@@ -77,3 +77,16 @@ Both host commands SHALL report the version of `/usr/bin/python3` under System a
 - **WHEN** Python is compatible but the Ubuntu release is unsupported
 - **THEN** identify the release, continue accessible system, account, Docker, tool and directory checks and exit 1 without provisioning
 - **AND** run deployer commands only with deployer privileges, including when connected as an administrator
+
+### Requirement: Terminal formatting for host reports
+`davo ops host check` and `prepare` SHALL style each diagnostic phase only when standard output is a terminal and `NO_COLOR` is absent. Styling MUST preserve the report text, column alignment and exit status.
+
+#### Scenario: Interactive report
+- **WHEN** the report goes to a terminal with `NO_COLOR` unset
+- **THEN** show bold section headings and colour each bracketed status and its numeric summary count green for OK, red for FAIL, yellow for WARN and cyan for SKIP
+- **AND** show `Server is ready.` in green or `Server is not ready.` in red
+- **AND** leave descriptions, recommendation text, connection details and deployment values plain
+
+#### Scenario: Plain output
+- **WHEN** standard output goes to a file or pipe, or `NO_COLOR` is set even to an empty value
+- **THEN** print the entire report without ANSI escape sequences
