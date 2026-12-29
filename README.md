@@ -242,7 +242,9 @@ the terminal and preserves host verification and the SSH exit status.
 
 Use an active alias and verify the server fingerprint independently before
 adding it to your SSH known_hosts. Host commands require a trusted host key,
-noninteractive SSH authentication and Python 3 on the target.
+noninteractive SSH authentication and Python 3.6 or later at
+`/usr/bin/python3` on the target. Python 3.6–3.8 produces a warning.
+Both commands recommend 3.9 or later and leave system Python unchanged.
 
 ```bash
 davo ops host check ws-public

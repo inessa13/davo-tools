@@ -1,4 +1,4 @@
-"""Standard-library probes executed on Ubuntu over SSH (Python 3.10+)."""
+"""Standard-library probes executed on Ubuntu over SSH (Python 3.6+)."""
 
 import grp
 import json
@@ -6,6 +6,7 @@ import os
 import platform
 import pwd
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -39,13 +40,21 @@ def run(*command, account=None, stdin='', timeout=30, required=False):
             DBUS_SESSION_BUS_ADDRESS=f'unix:path={runtime}/bus',
         )
         if os.geteuid() == 0:
-            credentials = {
-                'user': uid, 'group': account.pw_gid,
-                'extra_groups': os.getgrouplist(USER, account.pw_gid),
-            }
+            gid = account.pw_gid
+            groups = os.getgrouplist(USER, gid)
+            if sys.version_info >= (3, 9):
+                credentials = {
+                    'user': uid, 'group': gid, 'extra_groups': groups,
+                }
+            else:
+                command = (
+                    '/usr/bin/setpriv', f'--reuid={uid}', f'--regid={gid}',
+                    '--groups=' + ','.join(map(str, groups)), '--', *command,
+                )
     try:
         result = subprocess.run(
-            command, text=True, input=stdin, capture_output=True,
+            command, input=stdin, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, encoding='utf-8',
             check=False, env=env, cwd=cwd, timeout=timeout, errors='replace',
             **credentials,
         )
@@ -59,6 +68,24 @@ def run(*command, account=None, stdin='', timeout=30, required=False):
             f'{command[0]} exited {result.returncode}: {detail[-800:]}',
         )
     return result
+
+
+def os_release():
+    fields = {'ID', 'VERSION_ID', 'VERSION_CODENAME', 'PRETTY_NAME'}
+    try:
+        reader = getattr(platform, 'freedesktop_os_release', None)
+        if reader is not None:
+            return reader()
+        release = {}
+        for line in Path('/etc/os-release').read_text('utf-8').splitlines():
+            key, sep, value = line.partition('=')
+            if sep and key in fields:
+                words = shlex.split(value)
+                if len(words) == 1:
+                    release[key] = words[0]
+        return release
+    except (OSError, ValueError):
+        return {}
 
 
 def fingerprint(key):
@@ -210,16 +237,28 @@ class Host:  # pylint: disable=too-many-instance-attributes
     def skip(self, label, reason=ADMIN):
         self.checks.append((self.group, 'SKIP', f'{label} — {reason}', reason))
 
+    def python_version(self):
+        version = 'Python %d.%d.%d' % sys.version_info[:3]
+        if sys.version_info < (3, 9):
+            self.checks.append((
+                self.group, 'WARN', f'{version} (recommended >= 3.9)',
+                'Upgrade system Python to 3.9 or later.',
+            ))
+        else:
+            self.check(True, version)
+
     def system(self):
         self.group = 'System'
-        release = platform.freedesktop_os_release()
+        release = os_release()
         self.codename = release.get('VERSION_CODENAME', '')
         self.check(
-            release['ID'] == 'ubuntu'
+            release.get('ID') == 'ubuntu'
             and release.get('VERSION_ID') in ('22.04', '24.04', '26.04')
             and self.codename in ('jammy', 'noble', 'resolute'),
-            release['PRETTY_NAME'], 'Use a supported Ubuntu LTS.', guard=True,
+            release.get('PRETTY_NAME', 'Unknown operating system'),
+            'Use a supported Ubuntu LTS.', guard=True,
         )
+        self.python_version()
         self.check(
             Path('/run/systemd/system').is_dir(), 'systemd',
             'Boot with systemd.', guard=True,
