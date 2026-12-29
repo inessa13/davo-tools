@@ -84,9 +84,8 @@ until the administrator installs the reviewed v1 handler. It replaces
 command and shares a checkout lock with deployment. Require a successful
 `davo ops project check proxy reverse-proxy` after installation. The
 verified active snapshot can confirm the Caddyfile when the host lacks
-the Caddy CLI. When replacing administrative CI
-access, verify the new identity, revision, services and data before revoking
-the old credential.
+the Caddy CLI. Verify the new CI identity, revision, services and data
+before revoking the old credential.
 
 ## Project preparation
 

@@ -605,3 +605,19 @@ def test_legacy_yaml_is_preserved(config):
     target = selection.select('reverse-proxy', None, 'proxy')
     assert target['repository'] == 'git@bitbucket.org:davo/reverse-proxy.git'
     assert config.read_text('utf-8') == original
+
+
+@pytest.mark.parametrize('verified,live,code,status', [
+    (False, 'conf/Caddyfile', 127, 'SKIP'),
+    (True, 'conf/Caddyfile.ps', 127, 'SKIP'),
+    (True, 'conf/Caddyfile', 127, 'OK'),
+    (True, 'conf/Caddyfile', 1, 'FAIL'),
+])
+def test_snapshot_syntax_fallback(tmp_path, verified, live, code, status):
+    app = _app(tmp_path, 'reverse-proxy')
+    (tmp_path / 'conf').mkdir()
+    (tmp_path / 'conf/Caddyfile').touch()
+    app.job.target.update(verified_handler=verified, caddy_sources=[live])
+    app.invoke.return_value = subprocess.CompletedProcess([], code, '', '')
+    app.caddy_syntax('conf/Caddyfile')
+    assert app.job.checks[-1][1] == status

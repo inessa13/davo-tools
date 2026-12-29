@@ -597,6 +597,10 @@ def credentials(host):
             probe()
         except (OSError, ValueError, KeyError):
             data['error'] = 'Review SSH account and key permissions.'
+    if host.proxy:
+        data['restricted_handler'] = bool(
+            host.handler and not host.blockers and 'error' not in data
+        )
     data.update(uid=host.uid, git_key=host.git_key, ci_keys=host.ci_keys,
                 git_fingerprint=host.git_fingerprint)
     for kind in ('ed25519', 'ecdsa', 'rsa'):

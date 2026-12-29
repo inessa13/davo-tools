@@ -21,7 +21,7 @@ PENDING = 'Proxy deployment unconfirmed. Await the reverse-proxy handler.'
 
 HANDLER = Path('/usr/local/libexec/reverse-proxy')
 HANDLER_SHA = (
-    'd054c9ac15412c4900397bb6dd660927e92bca54639e845df6c00a7c4d7a74e9'
+    '42970ba23845fc9e36e833964fcc66567bd0edc2d9f1ed514f65195f1811591a'
 )
 FORCED = f'restrict,command="{HANDLER} client"'
 PROXY_ROOT = Path('/opt/reverse-proxy')

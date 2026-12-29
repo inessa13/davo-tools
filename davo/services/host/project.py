@@ -76,7 +76,11 @@ def project_main(target, prepare, worker):
             else:
                 host.skip('Caddy volumes', 'Verify Compose volumes first.')
             checks.append(host.checks[-1])
-            ready = target['verified_handler'] and handler_ready(host)
+            ready = (
+                target['verified_handler']
+                and all(c[1] not in ('FAIL', 'SKIP') for c in checks)
+                and handler_ready(host)
+            )
             checks.append(('Application', 'OK' if ready else 'FAIL',
                            'Verified reverse-proxy v1' if ready else PENDING,
                            '' if ready else PENDING))

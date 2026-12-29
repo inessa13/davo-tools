@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from davo.services.host import provision, proxy, remote
+from davo.services.host import provision, proxy, remote, report
 
 
 def test_protocol():
@@ -285,3 +285,81 @@ def test_host_preparation_lock(tmp_path, monkeypatch):
         provision.os.close(lock)
     provision.provision(host)
     prepare.assert_called_once_with(host)
+
+
+def test_repeat_proxy_key_and_rejected_handler(tmp_path, monkeypatch):
+    key = 'ssh-ed25519 AAAAtest'
+    home = tmp_path / 'ci'
+    keys = home / '.ssh/authorized_keys'
+    keys.parent.mkdir(parents=True)
+    monkeypatch.setattr(remote, 'CI_KEYS', keys)
+    monkeypatch.setattr(provision, 'CI_KEYS', keys)
+    monkeypatch.setattr(provision, 'CI_HOME', home)
+    monkeypatch.setattr(remote, 'fingerprint', lambda _: 'fixture')
+    host = remote.Host('/opt/reverse-proxy', key, 'proxy')
+    host.run = Mock(return_value=_result())
+    host.ci_account = host.keys
+    keys.write_text(f'{proxy.FORCED} {key}\n', 'utf-8')
+    before = keys.read_bytes()
+    host.handler = True
+    provision._proxy_ci(host)  # pylint: disable=protected-access
+    assert host.handler and host.installed and keys.read_bytes() == before
+    host.handler = False
+    with pytest.raises(RuntimeError, match='restrictions'):
+        provision._proxy_ci(host)  # pylint: disable=protected-access
+    assert keys.read_bytes() == before
+    keys.write_text(f'{remote.CI_OPTIONS} {key}\n', 'utf-8')
+    host = remote.Host('/opt/reverse-proxy', key, 'proxy')
+    host.keys()
+    host.guard(True)
+    assert host.installed and not host.handler
+
+
+@pytest.mark.parametrize('trusted', [True, False])
+def test_snapshot_bind_uses_verified_workdir(monkeypatch, trusted):
+    host = remote.Host(proxy.PROXY_ROOT, None, 'proxy')
+    work = Path('/var/lib/reverse-proxy') / ('a' * 40)
+    item = _caddy(host.path)
+    item['Config']['Labels'].update({
+        'com.docker.compose.project.working_dir': str(work),
+        'com.docker.compose.project.config_files': str(work / 'compose.yaml'),
+    })
+    item['Mounts'] = [{
+        'Type': 'bind', 'Source': str(work / 'conf/Caddyfile'),
+        'Destination': '/etc/caddy/Caddyfile', 'RW': False,
+    }]
+    monkeypatch.setattr(proxy, 'trusted_handler', lambda: trusted)
+    _probe(monkeypatch, host, {'snapshot': item}, '')
+    if trusted:
+        host.guard(True)
+        assert host.caddy_sources == ['conf/Caddyfile']
+        item['Mounts'][0]['Source'] = str(host.path / 'conf/Caddyfile')
+        _probe(monkeypatch, host, {'snapshot': item}, '')
+        assert host.caddy_sources == [None]
+    else:
+        with pytest.raises(RuntimeError, match='80/tcp'):
+            host.guard(True)
+
+
+@pytest.mark.parametrize('installed,blocked,detected', [
+    (False, False, False), (True, False, True), (True, True, False),
+])
+def test_credentials_report_command_only(
+    monkeypatch, capsys, installed, blocked, detected,
+):
+    host = remote.Host(proxy.PROXY_ROOT, None, 'proxy')
+    host.handler = installed
+    host.account_checks = host.identity = host.ci_account = Mock()
+    if blocked:
+        host.blockers.append('Unsafe account')
+    monkeypatch.setattr(remote.sys, 'argv', ['-', 'operator'])
+    monkeypatch.setattr(Path, 'read_text', Mock(side_effect=FileNotFoundError))
+    remote.credentials(host)
+    data = json.loads(capsys.readouterr().out)
+    server = SimpleNamespace(name='proxy', address='example.org', port=22)
+    report.display(server, host.path, data, creds=True)
+    text = capsys.readouterr().out
+    assert ('CI command detected' in text) == detected
+    assert ('CI command unconfirmed' in text) != detected
+    assert 'davo ops project check proxy reverse-proxy' in text
+    assert 'Await the handler' not in text
