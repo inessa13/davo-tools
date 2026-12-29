@@ -27,6 +27,7 @@ These specifications describe current behaviour. Follow the [project workflow](.
 | SSH | [host-access](host-access/spec.md) | Let operators inspect a shared server map and connect to an active server by any of its names, with project-specific overrides. |
 | SSH | [host-preparation](host-preparation/spec.md) | Check and prepare an Ubuntu deployment host with a restricted SSH key and rootless Docker. |
 | Operations | [proxy-deployment-readiness](proxy-deployment-readiness/spec.md) | Verify restricted Caddy deployment access and its active checkout before confirming readiness. |
+| Operations | [project-installation](project-installation/spec.md) | Install a prepared project from trusted master and verify the active revision without updating an existing service. |
 
 ## Source correspondence
 
