@@ -93,7 +93,7 @@ davo ops host prepare proxy -p proxy --generate-key "$key"
 
 ### Existing Caddy owned by ubuntu
 
-Review the [transfer requirements](../../../docs/context/ops.md#transfer-an-existing-reverse-proxy-checkout).
+Review the [transfer requirements](../../../../docs/context/ops.md#transfer-an-existing-reverse-proxy-checkout).
 A missing deployer, missing proxy-ci and an existing ubuntu-owned checkout
 can explain a failed initial check. Stop for any other unexpected failure.
 Keep a recoverable backup including ownership and modes. Pause deployments

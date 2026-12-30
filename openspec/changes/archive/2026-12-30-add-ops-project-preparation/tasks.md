@@ -1,6 +1,6 @@
 # Tasks
 
-Stage A uses disposable hosts, repositories, credentials and data. The existing host release is the starting point. Stage B is deferred and requires separate authorization for live work.
+Stage A uses disposable hosts, repositories, credentials and data. The existing host release is the starting point. Stage B records separately authorized operator work and its evidence limits.
 
 ## 1. Stage A — Host profile selection and safety
 
@@ -41,12 +41,14 @@ Stage A uses disposable hosts, repositories, credentials and data. The existing 
 - [x] 4.5 Check proxy Compose, Caddyfile, ports, volumes and deployment permissions. Verify missing handler blocks readiness.
 - [x] 4.6 Exercise isolated preparation and repeat checks. Prepare 1.12.0, write the EC2 operator guide and run make test, make test-lib, make lint, uv build and strict change validation.
 
-## 5. Stage B — Deferred VM acceptance
+## 5. Stage B — VM acceptance
 
-- [ ] 5.1 Operator only. Run the [AWS EC2 guide](ops-ec2.md), verify preservation of Docker workloads and repeat preparation.
+- [x] 5.1 Close the [EC2 procedure](ops-ec2.md) with partial evidence for host preservation and repeat preparation. See the limits below.
 - [x] 5.2 Prepare reverse-proxy on the authorized host, pausing for operator registration if necessary. Verify repeat access, local target, volume identity and both readiness outcomes with `davo ops project check proxy reverse-proxy`.
-- [ ] 5.3 Verify the real restricted handler and complete separately authorized rollout acceptance.
+- [x] 5.3 Verify the real restricted handler and complete separately authorized rollout acceptance.
 
-## Workflow follow-up
+### Acceptance evidence and limits
 
-- After acceptance, sync the approved deltas, update the host purpose and capability catalog, archive the completed change and run `openspec validate --all --strict`.
+[PR #22](https://github.com/inessa13/davo-tools/pull/22) records the operator's matching container IDs, volume names, daemon configuration checksum, activation time and checkout revision across ownership transfer. Git access, the local target and volume checks passed. There is no separate live record of repeating `host prepare` or verifying every Docker workload. The later unchanged repeat of `project install` covers only installation. The repeat-host safety requirement remains in force.
+
+The [staging record](https://bitbucket.org/davo/selfmeta/src/fd33924/openspec/changes/archive/2026-12-30-add-reverse-proxy-release-versioning/stage-b.md) documents 42 successful independent checks and the restricted handler. [Deployment 18](https://bitbucket.org/davo/reverse-proxy/pipelines/results/18) verified v0.5.1 with temporary SSH access. [Deployment 22](https://bitbucket.org/davo/reverse-proxy/pipelines/results/22) verified v0.6.0, [23](https://bitbucket.org/davo/reverse-proxy/pipelines/results/23) rolled back to v0.5.1 and [24](https://bitbucket.org/davo/reverse-proxy/pipelines/results/24) restored v0.6.0. The handler checked the requested revision against the checkout and running service, both original volume identities and all five local HTTPS routes on each switch. No restore of the legacy volume contents was demonstrated.
